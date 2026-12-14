@@ -551,7 +551,7 @@ pub(crate) struct State {
 }
 
 /// Snapshot of state and invalidation epochs captured at a pure-read [`State::bind`].
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CleanBindKey {
     list_id: u64,
     refresh_epoch: u64,
@@ -4274,7 +4274,7 @@ impl State {
                     && !s.heap_structures
                     && !s.walks_listed
                     && !s.plan.structures
-                    && t.root_uavs.is_empty()
+                    && t.host.root_uavs.is_empty()
                     && !t.stores
             })
         {
