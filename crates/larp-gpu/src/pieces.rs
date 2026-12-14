@@ -207,6 +207,7 @@ mod meets_tests {
 
     #[test]
     fn written_cache_hits_and_invalidates_on_epoch_bump() {
+        use super::{WRITTEN_CACHE, WRITTEN_EPOCH, is_written_fast};
         let addr = 0x1234_5000u64;
         let slot = ((addr >> 12) as usize) & 63;
         let epoch = WRITTEN_EPOCH.load(std::sync::atomic::Ordering::Acquire);

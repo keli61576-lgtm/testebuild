@@ -8956,6 +8956,8 @@ mod lasts_tests {
 
     #[test]
     fn wait_heap_pass_returns_immediately_when_completed_and_wakes_on_publish() {
+        use std::sync::atomic::Ordering;
+        use super::{HEAP_PASS_COMPLETED, HeapPassFinish, wait_heap_pass};
         let base = HEAP_PASS_COMPLETED.load(Ordering::Acquire);
         wait_heap_pass(0);
         wait_heap_pass(base);
