@@ -2778,6 +2778,7 @@ impl State {
             kept_ptrs,
             noted_pipelines,
             kept_unk,
+            last_compute_bind,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2861,6 +2862,7 @@ impl State {
         kept_ptrs.clear();
         noted_pipelines.clear();
         kept_unk.reuse();
+        *last_compute_bind = [0; 4];
     }
 
     /// Flushes buffered COM holds into `list`'s deferred holds under one lock

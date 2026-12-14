@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Instant;
+use windows::core::Interface;
 
 use crate::pipeline::host::HostPipeline;
 
@@ -564,8 +565,8 @@ fn write_all(path: &Path, text: &str, append: bool) {
     }
 }
 
-pub(crate) fn report(frames: u64, draws: u64) {
-    if !on() || frames == 0 {
+pub(crate) fn report(frames: f64, draws_per_frame: f64) {
+    if !on() || frames <= 0.0 {
         return;
     }
     let Some(out_dir) = dir() else { return };
@@ -583,13 +584,13 @@ pub(crate) fn report(frames: u64, draws: u64) {
         n
     };
 
-    let f = frames as f64;
+    let f = frames;
 
     let mut accum = ACCUM.get_or_init(|| Mutex::new(AccumState::default())).lock().unwrap_or_else(|e| e.into_inner());
     let first_write = !accum.headers_written;
     accum.headers_written = true;
     accum.frames += f;
-    accum.draws += draws as f64;
+    accum.draws += draws_per_frame * f;
     accum.windows += 1;
     accum.bind[0].add(&g);
     accum.bind[1].add(&c);
@@ -622,8 +623,8 @@ pub(crate) fn report(frames: u64, draws: u64) {
              {}\t{}\t{:.1}\t{:.1}\t{:.1}\t\
              {}\t{}\t{}\t{}\t{}\t{}\t{}",
             accum.windows,
-            frames,
-            draws as f64 / f,
+            frames as u64,
+            draws_per_frame,
             g.calls as f64 / f,
             g.total_ns as f64 / (1000.0 * f),
             g.replay_pso_ns as f64 / (1000.0 * f),
@@ -679,7 +680,7 @@ pub(crate) fn report(frames: u64, draws: u64) {
              {:.1}\t{:.1}\t{:.1}\t\
              {:.1}\t{:.1}\t{:.1}",
             accum.windows,
-            frames,
+            frames as u64,
             s.refresh_calls as f64 / f,
             s.refresh_ns as f64 / (1000.0 * f),
             s.refresh_bytes as f64 / (mib * f),
@@ -709,7 +710,7 @@ pub(crate) fn report(frames: u64, draws: u64) {
             buf,
             "{}\t{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}",
             accum.windows,
-            frames,
+            frames as u64,
             active_threads,
             th.chunks as f64 / f,
             th.translate_ns as f64 / (1000.0 * f),
