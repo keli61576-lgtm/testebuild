@@ -98,6 +98,11 @@ fn allocator_flags() -> u32 {
 // blocks for constrained cards and respect the launcher's VRAM limit.
 const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
+/// 16 MiB base pool block on <= 4 GB class GPUs (`< 5 GiB`), halving
+/// stranded texture-pool slack and shifting `> 16 MiB` textures to exact-sized
+/// committed allocations (`committed_over = block` in `d3d12ma/shim.cpp`).
+const BLOCK_TINY: u64 = 16 << 20;
+const TINY_CARD: u64 = 5 << 30;
 const BLOCK_STREAMING: u64 = 128 << 20;
 
 fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
@@ -108,6 +113,7 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
         return mb << 20;
     }
     match figures {
+        Some(f) if f.budget != 0 && f.budget < TINY_CARD => BLOCK_TINY,
         Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => {
             BLOCK_STREAMING
         }
@@ -506,15 +512,18 @@ mod tests {
     #[test]
     fn streaming_blocks_require_budget_and_headroom() {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 8 << 30 });
+        let tiny = card(4 << 30, 0);
         let small = card(5 << 30, 0);
         let roomy = card(7 << 30, 1 << 30);
         assert_eq!(select_block_size(None, None), BLOCK);
+        assert_eq!(select_block_size(None, tiny), BLOCK_TINY);
         assert_eq!(select_block_size(None, small), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
         assert_eq!(select_block_size(None, card(7 << 30, 3 << 30)), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(6 << 30, 8 << 30)), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
         assert_eq!(select_block_size(Some("256"), small), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), tiny), BLOCK_TINY);
         assert_eq!(select_block_size(Some("7"), small), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
     }

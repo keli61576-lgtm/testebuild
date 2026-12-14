@@ -544,6 +544,27 @@ pub(crate) struct State {
     noted_pipelines: crate::host::FastSet<usize>,
     /// Buffered free-threaded `IUnknown` holds flushed via `HostList::keep_batch`.
     kept_unk: Vec<KeptUnk>,
+    /// Graphics / compute clean-bind fast-path key: avoids repeating root
+    /// checks and descriptor-table walks when neither bind-point state nor any
+    /// invalidation epoch changed since the last pure-read bind on this list.
+    clean_bind: [Option<CleanBindKey>; 2],
+}
+
+/// Snapshot of state and invalidation epochs captured at a pure-read [`State::bind`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CleanBindKey {
+    list_id: u64,
+    refresh_epoch: u64,
+    texture_writes: u64,
+    part: u64,
+    live_serial: u64,
+    p_ptr: usize,
+    quad_bits: u32,
+    stage_seq: u64,
+    stage_moved: u64,
+    bufobj_opened: u64,
+    persistent_epoch: u64,
+    frame: u64,
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -1217,10 +1238,13 @@ impl SlotTable {
     }
 
     fn forget(&mut self) {
+        let touched = self.used || self.built.made || self.built.prior;
         self.table = 0;
         self.described = Described::None;
         self.used = false;
-        self.built.reuse();
+        if touched {
+            self.built.reuse();
+        }
     }
 }
 
@@ -2804,6 +2828,7 @@ impl State {
             kept_ptrs,
             noted_pipelines,
             kept_unk,
+            clean_bind,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2887,6 +2912,7 @@ impl State {
         kept_ptrs.clear();
         noted_pipelines.clear();
         kept_unk.reuse();
+        *clean_bind = [None; 2];
     }
 
     /// Flushes buffered COM holds into `list`'s deferred holds under one lock
@@ -2915,6 +2941,7 @@ impl State {
     pub(crate) fn upload_block(&mut self, at: u64, len: u64) {
         if len > 0 {
             self.upload_blocks.push(UploadBlock { start: at, len, copy: None });
+            self.clean_bind = [None; 2];
         }
     }
 
@@ -2985,6 +3012,7 @@ impl State {
         }
         self.quad_mask = None;
         self.quad_classed = None;
+        self.clean_bind = [None; 2];
     }
 
     /// The title's quad sample mask (slot 142, vt+0x470): sixteen bits of
@@ -2996,6 +3024,7 @@ impl State {
     pub(crate) fn set_quad_mask(&mut self, mask: u64) {
         self.quad_mask = Some(mask);
         self.quad_classed = None;
+        self.clean_bind[0] = None;
         #[cfg(feature = "diagnostics")]
         {
             quad_count(QuadN::Set, 1);
@@ -3108,6 +3137,7 @@ impl State {
                 self.heaps[usize::from(samplers)] = h as usize;
             }
         }
+        self.clean_bind = [None; 2];
     }
 
     fn roots(&mut self, compute: bool) -> &mut Vec<Root> {
@@ -3150,10 +3180,12 @@ impl State {
             (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
         }
         set(self.roots(compute), slot, Root::Table(handle));
+        self.clean_bind[usize::from(compute)] = None;
     }
 
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64, size: u64) {
         set(self.roots(compute), slot, Root::View(address, size));
+        self.clean_bind[usize::from(compute)] = None;
     }
 
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
@@ -3169,6 +3201,7 @@ impl State {
             }
             c[offset as usize..end].copy_from_slice(values);
         }
+        self.clean_bind[usize::from(compute)] = None;
     }
 
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
@@ -3412,6 +3445,7 @@ impl State {
     pub(crate) fn host_compute_lost(&mut self) {
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
+        self.clean_bind[1] = None;
     }
 
     /// `list` is a new host list that continues the title's list (it was
@@ -3450,6 +3484,7 @@ impl State {
         self.host_topology = None;
         self.pending_replay = true;
         self.dirty_targets |= dirty_targets;
+        self.clean_bind = [None; 2];
     }
 
     /// Replays deferred graphics fixed-function state onto `list` just before
@@ -3858,6 +3893,30 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
+        let clean_key = if cfg!(not(feature = "diagnostics")) {
+            let key = CleanBindKey {
+                list_id: list.id(),
+                refresh_epoch: list.refresh_key().1,
+                texture_writes: list.texture_writes(),
+                part: self.part,
+                live_serial: self.live.serial(),
+                p_ptr: std::ptr::from_ref(p) as usize,
+                quad_bits: self.quad_bits,
+                stage_seq: crate::descriptor::stage::seq(),
+                stage_moved: crate::descriptor::stage::moved(),
+                bufobj_opened: crate::bufobj::opened(),
+                persistent_epoch: crate::tablefill::persistent_epoch(),
+                frame: crate::frame::current(),
+            };
+            if self.clean_bind[usize::from(compute)] == Some(key) {
+                return true;
+            }
+            self.clean_bind[usize::from(compute)] = None;
+            Some(key)
+        } else {
+            None
+        };
+        let mut any_owed = false;
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
@@ -3976,7 +4035,7 @@ impl State {
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let list_view = if plan.lists {
-                self.table_lists(list, t, plan, compute, list_ctx, &mut made)
+                self.table_lists(list, t, plan, compute, list_ctx, &mut made, &mut any_owed)
             } else {
                 #[cfg(feature = "diagnostics")]
                 if !plan.table_used.is_empty() {
@@ -4206,6 +4265,21 @@ impl State {
         #[cfg(feature = "diagnostics")]
         if CAST_USE.with_borrow(|c| c.both) {
             crate::formatviews::both_ways(&p.name);
+        }
+        if let Some(mut key) = clean_key
+            && !any_owed
+            && p.stages.iter().all(|s| {
+                let t = s.translated();
+                !s.plan.memory
+                    && !s.heap_structures
+                    && !s.walks_listed
+                    && !s.plan.structures
+                    && t.root_uavs.is_empty()
+                    && !t.stores
+            })
+        {
+            key.live_serial = self.live.serial();
+            self.clean_bind[usize::from(compute)] = Some(key);
         }
         true
     }
@@ -4892,6 +4966,7 @@ impl State {
                     list.list.SetComputeRoot32BitConstant(param, 0, dword);
                 }
                 self.sent.forget(true, param);
+                self.clean_bind[1] = None;
             }
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
@@ -5977,6 +6052,7 @@ impl State {
         compute: bool,
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
+        any_owed: &mut bool,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
@@ -5985,7 +6061,7 @@ impl State {
         let mut scratch = std::mem::take(&mut self.scratch.tables);
         scratch.words.clear();
         scratch.starts.clear();
-        let handle = self.stage_lists(list, t, plan, compute, list_ctx, made, &mut scratch);
+        let handle = self.stage_lists(list, t, plan, compute, list_ctx, made, &mut scratch, any_owed);
         // The views are needed only while making this stage's lists.
         scratch.twins.clear();
         self.scratch.tables = scratch;
@@ -6022,6 +6098,7 @@ impl State {
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
         scratch: &mut TableScratch,
+        any_owed: &mut bool,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
@@ -6175,6 +6252,8 @@ impl State {
                         if built.owed == 0 {
                             built.found.clear();
                             crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                        } else {
+                            *any_owed = true;
                         }
                         if let Some((own_chunk, own_offset, own_len)) = cached_own {
                             starts.push(Placed {
@@ -6256,6 +6335,9 @@ impl State {
             } else {
                 None
             };
+            if built.owed != 0 {
+                *any_owed = true;
+            }
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
             if fast_table {
@@ -7831,6 +7913,7 @@ impl State {
             if ran_compute || checked {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
+                self.clean_bind[1] = None;
             }
             (clamped, at, exec_kind, exec_stride)
         };
@@ -8970,5 +9053,77 @@ mod lasts_tests {
         wait_heap_pass(target);
         assert!(HEAP_PASS_COMPLETED.load(Ordering::Acquire) >= target);
         t.join().unwrap();
+    }
+
+    #[test]
+    fn clean_bind_key_and_slot_table_forget_invalidation() {
+        use super::{CleanBindKey, SlotTable, State};
+        use crate::tablefill::Described;
+
+        let mut untouched = SlotTable::default();
+        untouched.built.words.push(9);
+        untouched.forget();
+        assert_eq!(untouched.table, 0);
+        assert_eq!(untouched.described, Described::None);
+        assert_eq!(untouched.built.words.len(), 1);
+
+        let mut touched = SlotTable { table: 0x1000, described: Described::Persistent(1), used: true, ..Default::default() };
+        touched.built.words.resize(128, 7);
+        touched.forget();
+        assert_eq!(touched.table, 0);
+        assert!(!touched.used);
+        assert!(touched.built.words.is_empty());
+
+        let key = CleanBindKey {
+            list_id: 1,
+            refresh_epoch: 2,
+            texture_writes: 3,
+            part: 0,
+            live_serial: 4,
+            p_ptr: 0x2000,
+            quad_bits: 0,
+            stage_seq: 5,
+            stage_moved: 6,
+            bufobj_opened: 7,
+            persistent_epoch: 8,
+            frame: 9,
+        };
+        let mut state = Box::<State>::default();
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_view(false, 0, 0x3000, 256);
+        assert_eq!(state.clean_bind, [None, Some(key)]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_constants(true, 1, &[42], 0);
+        assert_eq!(state.clean_bind, [Some(key), None]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_table_noted(false, 0, 0x4000, Some(16));
+        assert_eq!(state.clean_bind, [None, Some(key)]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_quad_mask(0xf);
+        assert_eq!(state.clean_bind, [None, Some(key)]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_pipeline(std::ptr::null());
+        assert_eq!(state.clean_bind, [None, None]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.set_heaps(&[]);
+        assert_eq!(state.clean_bind, [None, None]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.upload_block(0x5000, 64);
+        assert_eq!(state.clean_bind, [None, None]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.host_compute_lost();
+        assert_eq!(state.clean_bind, [Some(key), None]);
+
+        state.clean_bind = [Some(key), Some(key)];
+        state.clear();
+        assert_eq!(state.clean_bind, [None, None]);
     }
 }

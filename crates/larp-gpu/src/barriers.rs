@@ -941,55 +941,60 @@ fn dedup_globals_with(kept: &mut Vec<Global>, merge_enabled: bool) {
             kept.extend(splits);
             return;
         }
-        // 1. Merge entries with identical sync masks when neither uses
-        //    `NO_ACCESS` and the combined access pair still satisfies
-        //    `Global::global_takes()`.
-        let mut merged: Vec<Global> = Vec::with_capacity(kept.len());
-        for &g in kept.iter() {
-            if has_split(g) {
-                merged.push(g);
-                continue;
-            }
-            let mut combined = false;
-            for prev in &mut merged {
-                if has_split(*prev) {
+        thread_local! {
+            static MERGED: std::cell::RefCell<Vec<Global>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        MERGED.with_borrow_mut(|merged| {
+            merged.clear();
+            // 1. Merge entries with identical sync masks when neither uses
+            //    `NO_ACCESS` and the combined access pair still satisfies
+            //    `Global::global_takes()`.
+            for &g in kept.iter() {
+                if has_split(g) {
+                    merged.push(g);
                     continue;
                 }
-                if prev.sync == g.sync
-                    && let (Some(a0), Some(a1)) =
-                        (merge_access(prev.access[0], g.access[0]), merge_access(prev.access[1], g.access[1]))
-                {
-                    let candidate = Global { sync: prev.sync, access: [a0, a1] };
-                    if candidate.global_takes() {
-                        *prev = candidate;
-                        combined = true;
-                        break;
+                let mut combined = false;
+                for prev in merged.iter_mut() {
+                    if has_split(*prev) {
+                        continue;
+                    }
+                    if prev.sync == g.sync
+                        && let (Some(a0), Some(a1)) =
+                            (merge_access(prev.access[0], g.access[0]), merge_access(prev.access[1], g.access[1]))
+                    {
+                        let candidate = Global { sync: prev.sync, access: [a0, a1] };
+                        if candidate.global_takes() {
+                            *prev = candidate;
+                            combined = true;
+                            break;
+                        }
                     }
                 }
+                if !combined {
+                    merged.push(g);
+                }
             }
-            if !combined {
-                merged.push(g);
+            // 2. Drop entries covered on both sync and both access slots by
+            //    another entry in the same call (exact duplicates keep the
+            //    first). Split entries are neither dropped nor coverers.
+            kept.clear();
+            for (i, &g) in merged.iter().enumerate() {
+                let covered = !has_split(g)
+                    && merged.iter().enumerate().any(|(j, &other)| {
+                        i != j
+                            && !(g == other && i < j)
+                            && !has_split(other)
+                            && sync_covers(other.sync[0], g.sync[0])
+                            && sync_covers(other.sync[1], g.sync[1])
+                            && access_covers(other.access[0], g.access[0])
+                            && access_covers(other.access[1], g.access[1])
+                    });
+                if !covered {
+                    kept.push(g);
+                }
             }
-        }
-        // 2. Drop entries covered on both sync and both access slots by
-        //    another entry in the same call (exact duplicates keep the
-        //    first). Split entries are neither dropped nor coverers.
-        kept.clear();
-        for (i, &g) in merged.iter().enumerate() {
-            let covered = !has_split(g)
-                && merged.iter().enumerate().any(|(j, &other)| {
-                    i != j
-                        && !(g == other && i < j)
-                        && !has_split(other)
-                        && sync_covers(other.sync[0], g.sync[0])
-                        && sync_covers(other.sync[1], g.sync[1])
-                        && access_covers(other.access[0], g.access[0])
-                        && access_covers(other.access[1], g.access[1])
-                });
-            if !covered {
-                kept.push(g);
-            }
-        }
+        });
         return;
     }
     if kept.len() <= 1 {

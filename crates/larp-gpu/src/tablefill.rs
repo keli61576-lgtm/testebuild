@@ -326,6 +326,14 @@ pub(crate) fn writes(i: u32) -> u64 {
     PERSISTENT.get().and_then(|p| p.writes.get(i as usize)).map_or(0, |w| w.load(Relaxed))
 }
 
+static PERSISTENT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation bumped whenever [`written`] advances a persistent table's write count.
+#[inline(always)]
+pub(crate) fn persistent_epoch() -> u64 {
+    PERSISTENT_EPOCH.load(Relaxed)
+}
+
 /// The device is about to write the view descriptors `[dst, dst + len)`
 /// (bytes): in a rewrite of a global table, each persistent table they meet is
 /// kept from draws until the rewrite ends.
@@ -360,10 +368,15 @@ pub(crate) fn written(dst: u64, len: u64) {
     }
     // Tables are disjoint: from the last that begins at or before `dst`.
     let from = p.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
+    let mut bumped = false;
     for t in p.tables[from..].iter().take_while(|t| t.start < end) {
         if t.end > dst {
             p.writes[t.index as usize].fetch_add(1, Relaxed);
+            bumped = true;
         }
+    }
+    if bumped {
+        PERSISTENT_EPOCH.fetch_add(1, Relaxed);
     }
 }
 

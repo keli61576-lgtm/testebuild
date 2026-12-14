@@ -1296,10 +1296,40 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: as above.
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     let f = front(this);
-    let mut heads: Vec<u64> = Vec::with_capacity(gs.len());
+    const STACK_GROUPS: usize = 16;
+    if gs.len() <= STACK_GROUPS {
+        let mut args = [0u64; 2 + STACK_GROUPS];
+        let mut blobs: [&[u8]; STACK_GROUPS] = [&[]; STACK_GROUPS];
+        args[0] = u64::from(count);
+        args[1] = 1;
+        for (i, g) in gs.iter().enumerate() {
+            args[2 + i] = u64::from(g.kind) | u64::from(g.count) << 32;
+            let size = group_record_size(g.kind).unwrap_or(0);
+            let bytes = bytes_of(g.records, size * g.count as usize);
+            let res_off = match g.kind {
+                1 => Some(24usize),
+                2 => Some(16usize),
+                _ => None,
+            };
+            if let Some(off) = res_off
+                && size >= off + size_of::<usize>()
+            {
+                for rec in bytes.chunks_exact(size) {
+                    let raw = usize::from_ne_bytes(rec[off..off + size_of::<usize>()].try_into().unwrap());
+                    f.retain(raw as This);
+                }
+            }
+            blobs[i] = bytes;
+        }
+        f.put_with(BARRIER_GROUPS, &args[..2 + gs.len()], &blobs[..gs.len()]);
+        return;
+    }
+    let mut args = Vec::with_capacity(2 + gs.len());
+    args.push(u64::from(count));
+    args.push(1);
     let mut blobs: Vec<&[u8]> = Vec::with_capacity(gs.len());
     for g in gs {
-        heads.push(u64::from(g.kind) | u64::from(g.count) << 32);
+        args.push(u64::from(g.kind) | u64::from(g.count) << 32);
         let size = group_record_size(g.kind).unwrap_or(0);
         let bytes = bytes_of(g.records, size * g.count as usize);
         // Retain every `ID3D12Resource*` referenced by texture (offset 24, stride 64)
@@ -1319,8 +1349,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         }
         blobs.push(bytes);
     }
-    let mut args = vec![u64::from(count), 1];
-    args.extend_from_slice(&heads);
     f.put_with(BARRIER_GROUPS, &args, &blobs);
 }
 
@@ -1555,16 +1583,29 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     super::barrier_groups(list, n as u32, std::ptr::null());
                     continue;
                 }
-                let mut groups: Vec<Group> = Vec::with_capacity(n);
+                const STACK_GROUPS: usize = 16;
                 let mut from = 2 + n;
-                for k in 0..n {
-                    let head = w[2 + k];
-                    let (kind, count) = (head as u32, (head >> 32) as u32);
-                    let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
-                    groups.push(Group { kind, count, records: at(w, from, bytes) });
-                    from += bytes.div_ceil(8);
+                if n <= STACK_GROUPS {
+                    let mut groups = [Group { kind: 0, count: 0, records: std::ptr::null() }; STACK_GROUPS];
+                    for k in 0..n {
+                        let head = w[2 + k];
+                        let (kind, count) = (head as u32, (head >> 32) as u32);
+                        let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
+                        groups[k] = Group { kind, count, records: at(w, from, bytes) };
+                        from += bytes.div_ceil(8);
+                    }
+                    super::barrier_groups(list, n as u32, groups.as_ptr().cast());
+                } else {
+                    let mut groups: Vec<Group> = Vec::with_capacity(n);
+                    for k in 0..n {
+                        let head = w[2 + k];
+                        let (kind, count) = (head as u32, (head >> 32) as u32);
+                        let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
+                        groups.push(Group { kind, count, records: at(w, from, bytes) });
+                        from += bytes.div_ceil(8);
+                    }
+                    super::barrier_groups(list, n as u32, groups.as_ptr().cast());
                 }
-                super::barrier_groups(list, n as u32, groups.as_ptr().cast());
             }
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),

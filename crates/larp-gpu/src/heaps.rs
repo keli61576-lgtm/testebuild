@@ -131,6 +131,8 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+/// Faster release of idle empty card heaps once the card is already past its target.
+const SPARE_PRESSURE_IDLE_MS: u64 = 1_500;
 
 /// A heap's size for [`Kind::CardTilesFixed`]. Port of the standalone
 /// fixed-heap sizing of LarpCity PR #5692 (commit `15e0c686`), without the
@@ -623,11 +625,16 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
-fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+fn spare_idle_after(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
-/// Releases a cold, fully empty DEFAULT heap under local memory pressure.
+#[allow(dead_code)]
+fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
+    spare_idle_after(empty_since, now, SPARE_IDLE_MS)
+}
+
+/// Releases cold, fully empty DEFAULT heaps under local memory pressure.
 /// The pool lock covers the age check and removal, so a racing allocation
 /// either gets the heap and clears its age or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
@@ -635,13 +642,20 @@ pub(crate) fn trim_idle_card_spare() {
         return;
     }
     let now = crate::host::now_ms();
-    let released = {
+    let mut retired = Vec::new();
+    {
         let mut pools = pools();
-        pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
-            .and_then(Option::take)
-    };
-    release(Kind::Card, released);
+        for slot in &mut pools[Kind::Card as usize].heaps {
+            if slot.as_ref().is_some_and(|h| spare_idle_after(h.empty_since, now, SPARE_PRESSURE_IDLE_MS))
+                && let Some(h) = slot.take()
+            {
+                retired.push(h);
+            }
+        }
+    }
+    for h in retired {
+        release(Kind::Card, Some(h));
+    }
 }
 
 #[cfg(test)]
@@ -674,6 +688,8 @@ mod tests {
         assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
         assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
         assert!(!spare_idle(Some(6_001), 6_001));
+        assert!(!spare_idle_after(Some(1_000), 1_000 + SPARE_PRESSURE_IDLE_MS - 1, SPARE_PRESSURE_IDLE_MS));
+        assert!(spare_idle_after(Some(1_000), 1_000 + SPARE_PRESSURE_IDLE_MS, SPARE_PRESSURE_IDLE_MS));
     }
 
     #[test]

@@ -2112,17 +2112,25 @@ pub(crate) fn submission() {
 /// The most bytes and textures moved at one look.
 const COMPACT_MOST_BYTES: u64 = 32 << 20;
 const COMPACT_MOST_TEXTURES: usize = 48;
+/// Higher per-frame compaction step when the card is already past its target
+/// so fragmented smaller pools still drain instead of getting blocked behind
+/// a few oversized-pool relocations.
+const COMPACT_PRESSURE_BYTES: u64 = 48 << 20;
+const COMPACT_PRESSURE_TEXTURES: usize = 64;
 /// The most sparse heaps looked at, and what a heap holds at most to be one
 /// (thousandths of its size).
 const COMPACT_HEAPS: usize = 64;
 const SPARSE_MILLI: u64 = 500;
 /// Relocations refused in a look before it ends (no room in fuller heaps).
 const COMPACT_MOST_REFUSED: u32 = 4;
+const COMPACT_PRESSURE_MOST_REFUSED: u32 = 16;
 /// Frames to wait after compaction hits `no_room` or finds nothing movable.
 const COMPACT_REFUSED_COOLDOWN_FRAMES: u64 = 45;
+const COMPACT_PRESSURE_REFUSED_COOLDOWN_FRAMES: u64 = 16;
 const COMPACT_IDLE_COOLDOWN_FRAMES: u64 = 30;
 static COMPACT_NEXT_FRAME: AtomicU64 = AtomicU64::new(0);
 
+#[allow(dead_code)]
 fn compaction_cooldown(moved: usize, refused: u32) -> u64 {
     if refused >= COMPACT_MOST_REFUSED {
         COMPACT_REFUSED_COOLDOWN_FRAMES
@@ -2130,6 +2138,19 @@ fn compaction_cooldown(moved: usize, refused: u32) -> u64 {
         COMPACT_IDLE_COOLDOWN_FRAMES
     } else {
         0
+    }
+}
+
+fn compaction_cooldown_for(moved: usize, refused: u32, card_over: bool) -> u64 {
+    if !card_over {
+        return compaction_cooldown(moved, refused);
+    }
+    if moved > 0 {
+        0
+    } else if refused >= COMPACT_PRESSURE_MOST_REFUSED {
+        COMPACT_PRESSURE_REFUSED_COOLDOWN_FRAMES
+    } else {
+        COMPACT_IDLE_COOLDOWN_FRAMES
     }
 }
 
@@ -2200,8 +2221,8 @@ fn check_compaction() {
     if let Ok(mut guard) = MIPS.try_lock()
         && let Some(m) = guard.as_mut()
     {
-        let (moved, refused) = compact(m, &sparse);
-        let wait = compaction_cooldown(moved, refused);
+        let (moved, refused) = compact(m, &sparse, card_over);
+        let wait = compaction_cooldown_for(moved, refused, card_over);
         if wait > 0 {
             COMPACT_NEXT_FRAME.store(frame.saturating_add(wait), Relaxed);
         }
@@ -2216,7 +2237,7 @@ fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool
     }
 }
 
-fn compact(m: &mut Mips, sparse: &[u64]) -> (usize, u32) {
+fn compact(m: &mut Mips, sparse: &[u64], card_over: bool) -> (usize, u32) {
     let Some(host) = crate::host::host() else { return (0, 0) };
     let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
     // Kept textures there go first: nothing shows them.
@@ -2268,9 +2289,12 @@ fn compact(m: &mut Mips, sparse: &[u64]) -> (usize, u32) {
         .map(|(_, g)| g)
         .collect();
     order.sort_by_key(|g| g.rank);
+    let max_textures = if card_over { COMPACT_PRESSURE_TEXTURES } else { COMPACT_MOST_TEXTURES };
+    let max_bytes = if card_over { COMPACT_PRESSURE_BYTES } else { COMPACT_MOST_BYTES };
+    let max_refused = if card_over { COMPACT_PRESSURE_MOST_REFUSED } else { COMPACT_MOST_REFUSED };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     for g in order {
-        if moved >= COMPACT_MOST_TEXTURES || bytes >= COMPACT_MOST_BYTES || refused >= COMPACT_MOST_REFUSED {
+        if moved >= max_textures || bytes >= max_bytes || refused >= max_refused {
             break;
         }
         let Some(old) = g.hosted.made() else { continue };
@@ -3578,8 +3602,9 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod kept_limit_tests {
     use super::{
-        COMPACT_IDLE_COOLDOWN_FRAMES, COMPACT_MOST_REFUSED, COMPACT_REFUSED_COOLDOWN_FRAMES,
-        compaction_cooldown, compaction_pressure, kept_limit,
+        COMPACT_IDLE_COOLDOWN_FRAMES, COMPACT_MOST_REFUSED, COMPACT_PRESSURE_MOST_REFUSED,
+        COMPACT_PRESSURE_REFUSED_COOLDOWN_FRAMES, COMPACT_REFUSED_COOLDOWN_FRAMES, compaction_cooldown,
+        compaction_cooldown_for, compaction_pressure, kept_limit,
     };
 
     #[test]
@@ -3609,6 +3634,13 @@ mod kept_limit_tests {
         assert_eq!(compaction_cooldown(0, 0), COMPACT_IDLE_COOLDOWN_FRAMES);
         assert_eq!(compaction_cooldown(0, COMPACT_MOST_REFUSED), COMPACT_REFUSED_COOLDOWN_FRAMES);
         assert_eq!(compaction_cooldown(3, COMPACT_MOST_REFUSED), COMPACT_REFUSED_COOLDOWN_FRAMES);
+        // Under card pressure, keep compacting next frame as long as smaller pools still moved.
+        assert_eq!(compaction_cooldown_for(2, COMPACT_PRESSURE_MOST_REFUSED, true), 0);
+        assert_eq!(
+            compaction_cooldown_for(0, COMPACT_PRESSURE_MOST_REFUSED, true),
+            COMPACT_PRESSURE_REFUSED_COOLDOWN_FRAMES
+        );
+        assert_eq!(compaction_cooldown_for(0, 3, true), COMPACT_IDLE_COOLDOWN_FRAMES);
     }
 }
 
