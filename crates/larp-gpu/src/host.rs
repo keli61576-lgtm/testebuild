@@ -14727,6 +14727,7 @@ impl Meter {
                 unattributed_ms,
             );
             crate::cardzones::report();
+            crate::trans_xray::report(frames, draws);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }

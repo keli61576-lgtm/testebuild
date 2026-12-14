@@ -570,9 +570,14 @@ impl Recording {
     /// Translates what there is. Combines recording the previous chunk's
     /// completion with popping the next chunk under a single `self.inner` lock.
     fn run(self: &Arc<Self>) {
+        let xray = crate::trans_xray::on();
+        if xray {
+            crate::trans_xray::record_translator_thread();
+        }
         let mut prev: Option<(Vec<u64>, bool)> = None;
         let mut back: This = std::ptr::null();
         loop {
+            let lock_t0 = xray.then(std::time::Instant::now);
             let (chunk, wake_done) = {
                 let mut inner = held(&self.inner);
                 if let Some((done_chunk, closed)) = prev.take() {
@@ -599,6 +604,9 @@ impl Recording {
                             release_refs(refs);
                         }
                         let Some(next_chunk) = next_chunk else {
+                            if let Some(t0) = lock_t0 {
+                                crate::trans_xray::record_lock_wait(t0.elapsed().as_nanos() as u64);
+                            }
                             return;
                         };
                         prev = Some((next_chunk, false));
@@ -613,6 +621,9 @@ impl Recording {
                             if wake {
                                 self.moved.notify_all();
                             }
+                            if let Some(t0) = lock_t0 {
+                                crate::trans_xray::record_lock_wait(t0.elapsed().as_nanos() as u64);
+                            }
                             return;
                         }
                         (next_chunk.unwrap(), wake)
@@ -625,6 +636,9 @@ impl Recording {
                         if wake {
                             self.moved.notify_all();
                         }
+                        if let Some(t0) = lock_t0 {
+                            crate::trans_xray::record_lock_wait(t0.elapsed().as_nanos() as u64);
+                        }
                         return;
                     };
                     if inner.back == 0 {
@@ -636,11 +650,16 @@ impl Recording {
                     (chunk, false)
                 }
             };
+            let lock_ns = lock_t0.map_or(0, |t0| t0.elapsed().as_nanos() as u64);
             if wake_done {
                 self.moved.notify_all();
             }
             // (A global table is read under [`reading`], at each draw.)
+            let tr_t0 = xray.then(std::time::Instant::now);
             let (_calls, closed) = translate(back, &chunk, &self.abandoned);
+            if let Some(t0) = tr_t0 {
+                crate::trans_xray::record_chunk_translated(t0.elapsed().as_nanos() as u64, lock_ns);
+            }
             prev = Some((chunk, closed));
         }
     }
@@ -1508,6 +1527,7 @@ extern "system" fn copy_texture_region_x(
 /// one closed it. A recording let go of passes its calls over (all but
 /// its reset and close, and the upload blocks it took).
 fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) {
+    let xray = crate::trans_xray::on();
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = abandoned.load(Acquire);
     while i < stream.len() {
@@ -1532,39 +1552,55 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
         if skip && op != CLOSE && op != RESET {
             continue;
         }
+        let plain_t0 = (xray && op == Plain::EXECUTE_INDIRECT as u64).then(std::time::Instant::now);
         if run_plain(op, list, w) {
+            if let Some(t0) = plain_t0 {
+                crate::trans_xray::record_indirect(t0.elapsed().as_nanos() as u64);
+            }
             continue;
         }
         let n = w.first().map_or(0, |&n| n as usize);
         match op {
             RESET => {
+                let t0 = xray.then(std::time::Instant::now);
                 // (Only whether there is an allocator is looked at.)
                 let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
                 super::reset(list, allocator, w[0] as This);
+                if let Some(t0) = t0 {
+                    crate::trans_xray::record_reset(t0.elapsed().as_nanos() as u64);
+                }
             }
             CLOSE => {
+                let t0 = xray.then(std::time::Instant::now);
                 super::close(list);
                 closed = true;
+                if let Some(t0) = t0 {
+                    crate::trans_xray::record_close(t0.elapsed().as_nanos() as u64);
+                }
             }
             BARRIER => {
                 super::barrier(list, n as u32, at_or(w, 1));
             }
             BARRIER_GROUPS => {
+                let t0 = xray.then(std::time::Instant::now);
                 let carried = w.get(1) == Some(&1);
                 if !carried {
                     super::barrier_groups(list, n as u32, std::ptr::null());
-                    continue;
+                } else {
+                    let mut groups: Vec<Group> = Vec::with_capacity(n);
+                    let mut from = 2 + n;
+                    for k in 0..n {
+                        let head = w[2 + k];
+                        let (kind, count) = (head as u32, (head >> 32) as u32);
+                        let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
+                        groups.push(Group { kind, count, records: at(w, from, bytes) });
+                        from += bytes.div_ceil(8);
+                    }
+                    super::barrier_groups(list, n as u32, groups.as_ptr().cast());
                 }
-                let mut groups: Vec<Group> = Vec::with_capacity(n);
-                let mut from = 2 + n;
-                for k in 0..n {
-                    let head = w[2 + k];
-                    let (kind, count) = (head as u32, (head >> 32) as u32);
-                    let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
-                    groups.push(Group { kind, count, records: at(w, from, bytes) });
-                    from += bytes.div_ceil(8);
+                if let Some(t0) = t0 {
+                    crate::trans_xray::record_barrier_groups(t0.elapsed().as_nanos() as u64);
                 }
-                super::barrier_groups(list, n as u32, groups.as_ptr().cast());
             }
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),
