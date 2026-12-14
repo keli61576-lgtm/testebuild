@@ -839,6 +839,29 @@ function renderVideoTab(): string {
   }[] = []
 
   {
+    const id = 'launch:dlssVersion'
+    const opts = [
+      { value: 'newest', label: 'Mais nova (310.9.16)' },
+      { value: '3.7.20', label: '3.7.20 (CNN leve - RTX 20/30)' },
+    ]
+    launchItems.push({
+      id,
+      title: 'Versao do DLSS (CNN / Transformer)',
+      desc: '3.7.20 usa o modelo CNN mais leve em GPU e VRAM (recomendado para RTX 2050 4 GB; baixe em Runtimes).',
+      matchText: 'versao dlss 3.7.20 310.9.16 cnn transformer',
+      isChanged: config.launch.dlssVersion !== 'newest',
+      resetField: 'dlssVersion',
+      curLabel: opts.find((o) => o.value === config!.launch.dlssVersion)?.label ?? config.launch.dlssVersion,
+      controlHtml: renderCycleControl({
+        id,
+        options: opts,
+        currentValue: config.launch.dlssVersion,
+        kindAttr: 'data-launch-field="dlssVersion"',
+      }),
+    })
+  }
+
+  {
     const id = 'launch:dlssPreset'
     const opts = ['default', 'E', 'D', 'C', 'B', 'A', 'M', 'L', 'K', 'J'].map((v) => ({
       value: v,
@@ -2171,6 +2194,9 @@ async function resetFocusedItem(): Promise<void> {
       case 'resolution':
         config.launch.resolution = defLaunch.resolution
         break
+      case 'dlssVersion':
+        config.launch.dlssVersion = defLaunch.dlssVersion
+        break
       case 'dlssPreset':
         config.launch.dlssPreset = defLaunch.dlssPreset
         break
@@ -2504,7 +2530,7 @@ function wireHandlers(): void {
   document.querySelectorAll<HTMLSelectElement>('[data-launch-field]').forEach((sel) => {
     sel.onchange = () => {
       if (!config) return
-      const field = sel.dataset.launchField as 'console' | 'rt' | 'dlssPreset' | 'dlssInt8'
+      const field = sel.dataset.launchField as 'console' | 'rt' | 'dlssVersion' | 'dlssPreset' | 'dlssInt8'
       config.launch[field] = sel.value
       enqueueConfigSave(field)
       render()

@@ -204,6 +204,18 @@ mod meets_tests {
         assert!(!meets_range(base + 2, base + 2, base, size));
         assert!(!meets_range(base, base + 1, base, 0));
     }
+
+    #[test]
+    fn written_cache_hits_and_invalidates_on_epoch_bump() {
+        let addr = 0x1234_5000u64;
+        let slot = ((addr >> 12) as usize) & 63;
+        let epoch = WRITTEN_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        WRITTEN_CACHE.with_borrow_mut(|c| c[slot] = (epoch, 0x1234_0000, 0x1234_8000));
+        assert!(is_written_fast(addr));
+        assert!(!is_written_fast(0x1234_8000));
+        WRITTEN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+        assert!(!is_written_fast(addr));
+    }
 }
 
 /// The classes of buffer objects a piece is counted by: the vtables of a
@@ -328,6 +340,26 @@ unsafe impl Send for State {}
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Signalled when a submission took what waited.
 static DRAINED: Condvar = Condvar::new();
+/// Bumped whenever a piece is created or released so thread-local `WRITTEN_CACHE`
+/// entries stay valid across frames without locking `STATE`.
+static WRITTEN_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static WRITTEN_CACHE: std::cell::RefCell<[(u64, u64, u64); 64]> =
+        const { std::cell::RefCell::new([(0, 0, 0); 64]) };
+}
+
+/// Lock-free check whether `address` lies inside a piece already marked
+/// GPU-written in the current epoch on this thread.
+#[inline]
+pub(crate) fn is_written_fast(address: u64) -> bool {
+    let epoch = WRITTEN_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    let slot = ((address >> 12) as usize) & 63;
+    WRITTEN_CACHE.with_borrow(|c| {
+        let (e, start, end) = c[slot];
+        e == epoch && address >= start && address < end
+    })
+}
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -526,6 +558,7 @@ impl State {
     /// (`crate::descriptor::stage::left`).
     fn release(&mut self, address: u64) {
         let Some(p) = self.pieces.remove(&address) else { return };
+        WRITTEN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
         crate::descriptor::stage::left(address, address + p.len.max(1));
         for part in p.system / REACH..=(p.system + p.used.max(1) - 1) / REACH {
             if let Some(there) = self.by_system.get_mut(&part) {
@@ -750,6 +783,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             s.by_system.entry(part).or_default().push(address);
         }
         s.by_object.insert(object, address);
+        WRITTEN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
         (address, id)
     };
     add(MADE + kind as usize, 1);
@@ -1031,6 +1065,19 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
 /// Counted by asker, kind and bind.
 #[track_caller]
 pub(crate) fn gpu_written(address: u64, len: u64) {
+    #[cfg(not(feature = "diagnostics"))]
+    let epoch = {
+        let epoch = WRITTEN_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        let slot = ((address >> 12) as usize) & 63;
+        let hit = WRITTEN_CACHE.with_borrow(|c| {
+            let (e, start, end) = c[slot];
+            e == epoch && address >= start && address < end
+        });
+        if hit {
+            return;
+        }
+        epoch
+    };
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
     let Some(a) = s.at(address).map(|(a, _)| *a) else {
@@ -1050,7 +1097,15 @@ pub(crate) fn gpu_written(address: u64, len: u64) {
         *binds.entry(bind).or_default() += 1;
     }
     #[cfg(not(feature = "diagnostics"))]
-    let _ = len;
+    {
+        let _ = len;
+        let end = a.saturating_add(p.len);
+        drop(g);
+        if WRITTEN_EPOCH.load(std::sync::atomic::Ordering::Acquire) == epoch {
+            let slot = ((address >> 12) as usize) & 63;
+            WRITTEN_CACHE.with_borrow_mut(|c| c[slot] = (epoch, a, end));
+        }
+    }
 }
 
 /// A write the layer would make itself at a piece's address.

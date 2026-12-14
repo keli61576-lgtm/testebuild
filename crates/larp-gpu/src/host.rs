@@ -2080,6 +2080,9 @@ pub(crate) struct HostList {
     /// memory (barriers, dispatches, copies, clears, foreign passes); scopes
     /// `draw::State`'s cached zero-GS indirect argument expansion.
     indirect_epoch: std::sync::atomic::AtomicU64,
+    /// Highest frame pass stamp that this list relied on without blocking in
+    /// `draw::State::heap_buffers`; waited on before submission (`Host::submit`).
+    heap_pass_stamp: std::sync::atomic::AtomicU64,
     /// Whether at least one GPU-observable command (draw, dispatch, indirect,
     /// barrier, copy, clear, resolve, occlusion query, or foreign pass) was
     /// recorded since the list opened. Empty / state-only lists are skipped
@@ -6989,6 +6992,7 @@ impl Host {
                 id: std::sync::atomic::AtomicU64::new(fresh_id()),
                 refresh_epoch: std::sync::atomic::AtomicU64::new(0),
                 indirect_epoch: std::sync::atomic::AtomicU64::new(0),
+                heap_pass_stamp: std::sync::atomic::AtomicU64::new(0),
                 gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
                 synced_twin: Mutex::new(None),
                 barrier_batches: Mutex::default(),
@@ -10144,6 +10148,13 @@ impl Host {
         unique: bool,
         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        let mut wait_stamp = 0u64;
+        for run in runs {
+            wait_stamp = wait_stamp.max(run.take_heap_pass_stamp());
+        }
+        if wait_stamp != 0 {
+            crate::draw::wait_heap_pass(wait_stamp);
+        }
         sendprep::begin();
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
@@ -11651,6 +11662,7 @@ impl HostList {
             self.barrier_batches.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
         self.indirect_epoch.store(0, Ordering::Relaxed);
+        self.heap_pass_stamp.store(0, Ordering::Relaxed);
         {
             let mut deferred = self.deferred();
             let had_held = !deferred.copies_held.is_empty();
@@ -12959,6 +12971,15 @@ impl HostList {
     /// place in `held_lately` takes no lock (a table's entries ask once per
     /// list and view, `crate::draw`'s `Seen`; root views, vertex buffers
     /// and the heap pass ask at their every use).
+    pub(crate) fn note_heap_pass_stamp(&self, stamp: u64) {
+        self.heap_pass_stamp.fetch_max(stamp, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn take_heap_pass_stamp(&self) -> u64 {
+        self.heap_pass_stamp.swap(0, Ordering::Relaxed)
+    }
+
     pub(crate) fn hold_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
         let copy = std::sync::Arc::as_ptr(shadow) as usize;
         let lately = &self.held_lately[held_lately_slot(copy)];

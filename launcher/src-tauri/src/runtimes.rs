@@ -111,6 +111,20 @@ const PACKAGES: &[Package] = &[
         )],
     },
     Package {
+        id: "dlss-3.7.20",
+        title: "NVIDIA DLSS 3.7.20 (CNN leve)",
+        detail: "Modelo CNN mais leve em GPU e VRAM, ideal para RTX 20/30 de 4-8 GB.",
+        folder: "dlss-3.7.20",
+        source: Source::Files {
+            base: "https://raw.githubusercontent.com/NVIDIA/DLSS/v3.7.20/lib/Windows_x86_64/rel",
+        },
+        members: &[Member::new(
+            "nvngx_dlss.dll",
+            "",
+            "0d5560f8c09e23bca5ff6922e41fe70fefbee2ed9d0d613ea3f12ef971d2d81b",
+        )],
+    },
+    Package {
         id: "dlss-rr",
         title: "NVIDIA DLSS Ray Reconstruction 310.9.16",
         detail: "DLSS Ray Reconstruction denoiser (nvngx_dlssd.dll) for GeForce RTX.",

@@ -212,8 +212,35 @@ fn heap_size() -> u64 {
     cached_heap_size(&SIZE, heap_size_for)
 }
 
+fn card_heap_override(raw: &str) -> Option<u64> {
+    match raw.trim() {
+        "32" => Some(32 << 20),
+        "64" => Some(64 << 20),
+        "128" => Some(128 << 20),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn selected_card_heap_size(dedicated: impl FnOnce() -> u64, override_mb: Option<&str>) -> u64 {
+    if let Some(size) = override_mb.and_then(card_heap_override) {
+        return size;
+    }
+    card_heap_size_for(dedicated())
+}
+
 fn card_heap_size() -> u64 {
     static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(&size) = SIZE.get() {
+        return size;
+    }
+    let env = std::env::var("LARP_CARD_HEAP_MB").ok();
+    if let Some(size) = env.as_deref().and_then(card_heap_override) {
+        return *SIZE.get_or_init(|| {
+            tracing::info!(mb = size >> 20, "card buffer heap size overridden via LARP_CARD_HEAP_MB");
+            size
+        });
+    }
     cached_heap_size(&SIZE, card_heap_size_for)
 }
 
@@ -693,6 +720,19 @@ mod tests {
         assert_eq!(card_heap_size_for(0), HEAP);
         assert!(TINY_CARD_HEAP >= MOST);
         assert_eq!(TINY_CARD_HEAP % STEP, 0);
+    }
+
+    #[test]
+    fn card_heap_override_validates_and_preserves_other_sizes() {
+        for (raw, mb) in [(" 32 ", 32), ("64", 64), ("128", 128)] {
+            let size = selected_card_heap_size(|| panic!("no adapter query needed"), Some(raw));
+            assert_eq!(size, mb << 20);
+            assert!(size >= MOST && size.is_multiple_of(STEP));
+        }
+        for bad in ["", "0", "16", "31", "33", "129", "-32", "32MB"] {
+            assert_eq!(card_heap_override(bad), None);
+            assert_eq!(selected_card_heap_size(|| 4 << 30, Some(bad)), TINY_CARD_HEAP);
+        }
     }
 
     #[test]

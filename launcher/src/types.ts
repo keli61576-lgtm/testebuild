@@ -46,6 +46,7 @@ export interface LaunchOptions {
   keptMipsMb: number | null
   ultimateEdition: boolean
   viceCityPack: boolean
+  dlssVersion: string
   dlssPreset: string
   dlssInt8: string
   rt: string

@@ -981,6 +981,7 @@ export const PERFORMANCE_PRESETS: PresetDefinition[] = [
       rt: 'hardware',
       vsync: false,
       allowTearing: true,
+      dlssVersion: 'newest',
       dlssPreset: 'default',
       dlssInt8: 'off',
       streamBudget: null,

@@ -48,6 +48,7 @@ pub struct LaunchOptions {
     pub kept_mips_mb: Option<u64>,
     pub ultimate_edition: bool,
     pub vice_city_pack: bool,
+    pub dlss_version: String,
     pub dlss_preset: String,
     pub dlss_int8: String,
     pub rt: String,
@@ -89,6 +90,7 @@ impl Default for LaunchOptions {
             kept_mips_mb: None,
             ultimate_edition: false,
             vice_city_pack: false,
+            dlss_version: "newest".into(),
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
@@ -297,6 +299,10 @@ impl Config {
                             .any(|choice| choice.text == options.resolution)
                 }),
             "Choose a supported resolution"
+        );
+        ensure!(
+            matches!(options.dlss_version.as_str(), "newest" | "3.7.20"),
+            "Choose a supported DLSS version"
         );
         ensure!(
             matches!(
@@ -547,6 +553,22 @@ mod tests {
         assert_eq!(
             config.validate().unwrap_err().to_string(),
             "Choose a supported DLSS INT8 mode"
+        );
+    }
+
+    #[test]
+    fn dlss_version_defaults_to_newest_and_validates() {
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
+        assert_eq!(config.launch.dlss_version, "newest");
+        for ver in ["newest", "3.7.20"] {
+            config.launch.dlss_version = ver.into();
+            config.validate().unwrap();
+        }
+        config.launch.dlss_version = "2.5.1".into();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Choose a supported DLSS version"
         );
     }
 

@@ -2002,6 +2002,34 @@ pub(crate) fn input_report(frames: f64) {
 /// index ([`State::heap_buffers`]), and the microseconds they took.
 pub(crate) static HEAP_BUFFER_PASSES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HEAP_BUFFER_MICROS: AtomicU64 = AtomicU64::new(0);
+
+static HEAP_PASS_CLAIMED: AtomicU64 = AtomicU64::new(0);
+static HEAP_PASS_COMPLETED: AtomicU64 = AtomicU64::new(0);
+static HEAP_PASS_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static HEAP_PASS_DONE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static HEAP_PASS_DONE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+struct HeapPassFinish(u64);
+
+impl Drop for HeapPassFinish {
+    fn drop(&mut self) {
+        let _g = HEAP_PASS_DONE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        HEAP_PASS_COMPLETED.fetch_max(self.0, Ordering::Release);
+        HEAP_PASS_DONE_CV.notify_all();
+    }
+}
+
+/// Ensures the once-per-frame heap buffer pass for `stamp` has published
+/// all descriptor updates and refresh requests before a list submits (`#5504`).
+pub(crate) fn wait_heap_pass(stamp: u64) {
+    if stamp == 0 || HEAP_PASS_COMPLETED.load(Ordering::Acquire) >= stamp {
+        return;
+    }
+    let mut guard = HEAP_PASS_DONE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    while HEAP_PASS_COMPLETED.load(Ordering::Acquire) < stamp {
+        guard = HEAP_PASS_DONE_CV.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+}
 /// Buffer views the pass looked at, and the host copies it refreshed.
 pub(crate) static HEAP_PASS_VIEWS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Of the views looked at, by what named them: the slot was written; a
@@ -4390,32 +4418,24 @@ impl State {
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
         // Publish the frame stamp only after all descriptor updates and refresh
-        // requests are recorded so concurrent list recorders on the same frame
-        // never skip the pass before refreshes are queued (larp #5504).
-        struct HeapPass<'a> {
-            completed: &'a AtomicU64,
-            stamp: u64,
-            _lock: std::sync::MutexGuard<'a, ()>,
-        }
-        impl<'a> HeapPass<'a> {
-            fn begin(completed: &'a AtomicU64, lock: &'a std::sync::Mutex<()>, frame: u64) -> Option<Self> {
-                let stamp = frame.saturating_add(1);
-                if completed.load(Ordering::Acquire) >= stamp {
-                    return None;
-                }
-                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                (completed.load(Ordering::Relaxed) < stamp).then_some(Self { completed, stamp, _lock: guard })
-            }
-            fn finish(self) {
-                self.completed.store(self.stamp, Ordering::Release);
-            }
-        }
-        static FRAME: AtomicU64 = AtomicU64::new(0);
-        static WHOLE_PASS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let frame = crate::frame::current();
-        let Some(pass) = HeapPass::begin(&FRAME, &WHOLE_PASS, frame) else {
+        // requests are recorded; other translator threads continue without
+        // blocking and record `stamp` on their `HostList` to wait at submission
+        // if the pass is still running (`#5504`).
+        let stamp = crate::frame::current().saturating_add(1);
+        if HEAP_PASS_COMPLETED.load(Ordering::Acquire) >= stamp {
             return Some(gpu);
-        };
+        }
+        if HEAP_PASS_CLAIMED.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+            if HEAP_PASS_COMPLETED.load(Ordering::Acquire) < stamp {
+                list.note_heap_pass_stamp(stamp);
+            }
+            return Some(gpu);
+        }
+        let _run_guard = HEAP_PASS_RUN.lock().unwrap_or_else(|e| e.into_inner());
+        if HEAP_PASS_COMPLETED.load(Ordering::Acquire) >= stamp {
+            return Some(gpu);
+        }
+        let finish = HeapPassFinish(stamp);
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
@@ -4620,7 +4640,8 @@ impl State {
                 }
             }
         }
-        pass.finish();
+        drop(finish);
+        drop(_run_guard);
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -8312,15 +8333,27 @@ fn readable(
             _ => Who::TableOther,
         };
         // Shaders' writes through it stay in the buffer, with nothing to
-        // declare: the fed heap. Through any other copy they are declared at
-        // every use.
-        let declared = kind == ResourceType::Uav && !shadow.writes_stay();
+        // declare: the fed heap, or GPU-owned non-readback buffers whose
+        // piece (if any) is already marked GPU-written on this path.
+        let stays_in_list = if cfg!(not(feature = "diagnostics"))
+            && shadow.only_held()
+            && !shadow.uploaded()
+            && shadow.readback().is_none()
+        {
+            shadow.writes_stay()
+                || !shadow.pieces_buffer()
+                || (kind == ResourceType::Uav
+                    && (STORES.get() || crate::pieces::is_written_fast(address)))
+        } else {
+            shadow.writes_stay()
+        };
+        let declared = kind == ResourceType::Uav && !stays_in_list;
         if shadow.only_held() {
             let _first = shadow.owned_use(list, address, len, Ask::sized(who, len));
             steady = match (shadow.uploaded(), declared) {
                 (_, true) => None,
                 (true, false) => Some(Steady::Object),
-                (false, false) => Some(Steady::Held { writes: shadow.writes_stay() }),
+                (false, false) => Some(Steady::Held { writes: stays_in_list }),
             };
             #[cfg(feature = "diagnostics")]
             {
@@ -8919,5 +8952,21 @@ mod lasts_tests {
         }
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
+    }
+
+    #[test]
+    fn wait_heap_pass_returns_immediately_when_completed_and_wakes_on_publish() {
+        let base = HEAP_PASS_COMPLETED.load(Ordering::Acquire);
+        wait_heap_pass(0);
+        wait_heap_pass(base);
+        let target = base + 1;
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let finish = HeapPassFinish(target);
+            drop(finish);
+        });
+        wait_heap_pass(target);
+        assert!(HEAP_PASS_COMPLETED.load(Ordering::Acquire) >= target);
+        t.join().unwrap();
     }
 }

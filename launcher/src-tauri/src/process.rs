@@ -366,6 +366,26 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
+    let launch = &config.launch;
+    let selected_dlss_dir = if launch.dlss_version == "3.7.20" {
+        if let Some(dir) =
+            resolve_runtime_dir(root, &paths.game_dir, "dlss-3.7.20", "nvngx_dlss.dll")
+        {
+            for extra in ["nvngx_dlssg.dll", "nvngx_dlssd.dll"] {
+                let src = dlss_dir.join(extra);
+                let dst = dir.join(extra);
+                if src.is_file() && !dst.is_file() {
+                    let _ = fs::copy(&src, &dst);
+                }
+            }
+            Some(dir)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let active_dlss_dir = selected_dlss_dir.as_deref().unwrap_or(&dlss_dir);
     let fsr_dir = resolve_runtime_dir(
         root,
         &paths.game_dir,
@@ -379,7 +399,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let streamline_dir =
         resolve_runtime_dir(root, &paths.game_dir, "streamline", "sl.interposer.dll");
     child
-        .env("LARP_DLSS_PATH", dlss_dir)
+        .env("LARP_DLSS_PATH", active_dlss_dir)
         .env("LARP_FSR_PATH", fsr_dir)
         .env("LARP_XESS_PATH", &xess_dir);
     if let Some(ref dir) = streamline_dir {
@@ -409,7 +429,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
-    let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
     let xess_fg_mult = if saved_settings
         .get("frame_generator")
@@ -446,6 +465,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
+    } else if selected_dlss_dir.is_some() {
+        child.env("LARP_DLSS_PRESET", "0");
     }
     if launch.dlss_int8 != "off" {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
@@ -1320,6 +1341,51 @@ mod tests {
         let child_hw = prepare_command(&config, &root, Kind::Play).unwrap();
         let env_hw: std::collections::HashMap<_, _> = child_hw.get_envs().collect();
         assert_eq!(env_hw[std::ffi::OsStr::new("LARP_RT")], Some(std::ffi::OsStr::new("hardware")));
+    }
+
+    #[test]
+    fn play_uses_dlss_3720_when_installed_and_falls_back_otherwise() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game.clone(),
+                larp_exe: root.join("apex-core.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.dlss_version = "3.7.20".into();
+
+        // Not downloaded yet -> falls back to default dlss path.
+        let child_fallback = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env_fallback: std::collections::HashMap<_, _> = child_fallback.get_envs().collect();
+        assert_eq!(
+            env_fallback.get(std::ffi::OsStr::new("LARP_DLSS_PATH")).copied().flatten(),
+            Some(root.join("dlss").as_os_str())
+        );
+        assert!(!env_fallback.contains_key(std::ffi::OsStr::new("LARP_DLSS_PRESET")));
+
+        // Installed -> switches LARP_DLSS_PATH and sets LARP_DLSS_PRESET=0 when default.
+        let cnn_dir = root.join("dlss-3.7.20");
+        fs::create_dir_all(&cnn_dir).unwrap();
+        fs::write(cnn_dir.join("nvngx_dlss.dll"), b"cnn").unwrap();
+        let child_cnn = prepare_command(&config, &root, Kind::Play).unwrap();
+        let env_cnn: std::collections::HashMap<_, _> = child_cnn.get_envs().collect();
+        assert_eq!(
+            env_cnn.get(std::ffi::OsStr::new("LARP_DLSS_PATH")).copied().flatten(),
+            Some(cnn_dir.as_os_str())
+        );
+        assert_eq!(
+            env_cnn.get(std::ffi::OsStr::new("LARP_DLSS_PRESET")).copied().flatten(),
+            Some(std::ffi::OsStr::new("0"))
+        );
     }
 
     #[test]
