@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Launcher and input
+- On hybrid-graphics notebooks (Optimus), Play and Prepare Shaders now set the Windows per-executable GPU preference (high performance) for the runtime and the game executable, so Windows does not run the game on the integrated GPU. A preference already set in Graphics Settings is left alone.
 - Shader preparation reports progress during discovery and skips unrelated files on the second pass ([Altroo, #690](https://github.com/skuza-oss/vodka/pull/690)). Existing shader and pipeline caches remain valid.
 - The van door minigame now recognizes mouse movement without holding Alt ([joldibaev, #683](https://github.com/skuza-oss/vodka/pull/683)).
 - PC Setup leaves shader removal to its own button. Cleanup and updates preserve notes, backups and unrelated files. The updater checks for missing or empty executables before writing files ([rinsrevenge, #398](https://github.com/skuza-oss/vodka/pull/398), [Altroo, #632](https://github.com/skuza-oss/vodka/pull/632) and [#637](https://github.com/skuza-oss/vodka/pull/637)).
