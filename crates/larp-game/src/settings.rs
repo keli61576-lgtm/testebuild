@@ -134,9 +134,9 @@ pub enum ScreenEffect {
     /// Profundidade de campo: the circle of confusion made 0 (`larp_gpu::shader_cache`).
     DepthOfField,
     /// The vignette of the final composite (`larp_gpu::shader_cache`).
-    Vinheta,
+    Vignette,
     /// The darker vignette when aiming or moving fast (`apps/larp` `hooks::aim_vignette`).
-    AimVinheta,
+    AimVignette,
     /// The screen gradient behind the dark screen edges, in the composite and the
     /// local-exposure grid (`larp_gpu::shader_cache`).
     DarkEdges,
@@ -562,7 +562,7 @@ pub const SETTINGS: &[Setting] = &[
         page: Page::Picture,
         label: "Vinheta",
         about: "Experimental. Off: os cantos da imagem nao escurecem (a passada final fica um pouco mais lenta).",
-        target: Target::ScreenEffect(ScreenEffect::Vinheta),
+        target: Target::ScreenEffect(ScreenEffect::Vignette),
         choices: SWITCH,
         when: When::Start("os shaders do jogo sao traduzidos com ele uma vez, ao iniciar"),
         env: Some("LARP_VIGNETTE"),
@@ -572,7 +572,7 @@ pub const SETTINGS: &[Setting] = &[
         page: Page::Picture,
         label: "Vinheta de mira e velocidade",
         about: "Experimental, so no build 1.0.2.1 do jogo. Off: sem vinheta escura ao mirar ou andar rapido; a exposicao tambem fica como esta.",
-        target: Target::ScreenEffect(ScreenEffect::AimVinheta),
+        target: Target::ScreenEffect(ScreenEffect::AimVignette),
         choices: SWITCH,
         when: When::Start("o codigo do jogo e ajustado para ele uma vez, antes de rodar"),
         env: Some("LARP_AIM_VIGNETTE"),
