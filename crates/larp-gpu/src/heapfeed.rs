@@ -60,7 +60,7 @@ use crate::host::{CopyClass, CopyUp};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
-/// `LARP_HEAP_DIRECT=1` (opt-in, default off): announcements written in place.
+/// `LARP_HEAP_DIRECT` (default on): announcements written in place.
 mod direct;
 
 /// `LARP_HEAP_DIRECT`: whether the fed heap is asked for in card memory the
@@ -1816,7 +1816,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
             feed.direct = mapped as usize;
             direct::start(end - start);
             tracing::info!(
-                "the fed graphics heap in card memory the CPU maps (LARP_HEAP_DIRECT=1): announcements written in place, \
+                "the fed graphics heap in card memory the CPU maps (LARP_HEAP_DIRECT): announcements written in place, \
                  no copy queue, once the first fill has run"
             );
         }
