@@ -323,41 +323,41 @@ pub(crate) struct ControlMeta {
 }
 
 pub(crate) const CONTROLS: &[ControlMeta] = &[
-    ControlMeta { key: "MoveUp", aliases: &[], label: "Move / Gas (LS Up)", about: "Move forward on foot, accelerate in vehicles when KeyboardDriving=1.", default_text: "W" },
-    ControlMeta { key: "MoveDown", aliases: &[], label: "Back / Brake (LS Down)", about: "Move backward on foot, brake/reverse in vehicles when KeyboardDriving=1.", default_text: "S" },
-    ControlMeta { key: "MoveLeft", aliases: &[], label: "Strafe / Steer Left", about: "Left stick left.", default_text: "A" },
-    ControlMeta { key: "MoveRight", aliases: &[], label: "Strafe / Steer Right", about: "Left stick right.", default_text: "D" },
-    ControlMeta { key: "Sprint", aliases: &[], label: "Auto-Sprint (Optional)", about: "Optional dedicated sprint key while moving (uses SprintMode: tap/holda/click/hold). Default none since A = Shift, Enter.", default_text: "none" },
-    ControlMeta { key: "RT", aliases: &[], label: "Shoot / Right Trigger", about: "Right trigger (shoot on foot, throttle up in aircraft).", default_text: "Mouse1" },
-    ControlMeta { key: "LT", aliases: &[], label: "Aim / Left Trigger", about: "Left trigger (aim on foot, throttle down in aircraft).", default_text: "Mouse2, Z" },
-    ControlMeta { key: "A", aliases: &[], label: "Sprint / Confirm (A)", about: "Xbox A button: sprint/run, swim faster, confirm in menus (Shift + Enter by default).", default_text: "Shift, Enter" },
-    ControlMeta { key: "B", aliases: &[], label: "Reload / Cancel (B)", about: "Xbox B button (reload, cancel/back).", default_text: "R, Backspace" },
-    ControlMeta { key: "X", aliases: &[], label: "Jump / Melee (X)", about: "Xbox X button (jump, climb, boat jump, Auto Drive, Camera 1/2/3 on Hold Down, drive-by weapon switch).", default_text: "Space, X" },
-    ControlMeta { key: "Y", aliases: &[], label: "Enter / Exit Vehicle (Y)", about: "Xbox Y button.", default_text: "F" },
-    ControlMeta { key: "LB", aliases: &[], label: "Weapon Wheel / Loadout (LB)", about: "Xbox Left Bumper.", default_text: "Tab, Mouse4" },
-    ControlMeta { key: "RB", aliases: &[], label: "Cover / Car Fire (RB)", about: "Xbox Right Bumper.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).", default_text: "Ctrl" },
-    ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
-    ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock" },
-    ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc, P, M" },
-    ControlMeta { key: "View", aliases: &[], label: "Camera / Map (View)", about: "Cycle camera distance or open map in aircraft.", default_text: "V" },
-    ControlMeta { key: "DpadUp", aliases: &[], label: "D-Pad Up (Phone)", about: "D-Pad Up / Cellphone.", default_text: "1, Up" },
-    ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Down", about: "D-Pad Down / Quick Navigation.", default_text: "2, Down" },
-    ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "3, Left" },
-    ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, 4, Right" },
-    ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
-    ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
-    ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
-    ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
-    ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
-    ControlMeta { key: "SwitchShoulder", aliases: &["switch_shoulder"], label: "Switch Shoulder (Aiming)", about: "Native PC camera shoulder swap while aiming on foot without jumping (requires NativeActions=1).", default_text: "X" },
-    ControlMeta { key: "Dive", aliases: &["dive"], label: "Swim Dive (Native)", about: "Native PC underwater dive key while swimming (requires NativeActions=1).", default_text: "Ctrl" },
-    ControlMeta { key: "VehicleAim", aliases: &["vehicle_aim"], label: "Vehicle Drive-By Aim", about: "Native PC car/boat drive-by aim without braking or opening Weapon Wheel (requires NativeActions=1).", default_text: "Mouse2" },
-    ControlMeta { key: "RightStickMouse", aliases: &["right_stick_mouse"], label: "Mouse -> Right Stick", about: "Hold under NativeAim=1 for a steady 360-degree Right Stick with mouse (hotwiring/lockpicking/fishing).", default_text: "Alt" },
-    ControlMeta { key: "LookUp", aliases: &[], label: "Right Stick Up (Minigame)", about: "Keyboard Right Stick up fallback (hotwiring/lockpicking; yields W/S back to Left Stick in vehicles).", default_text: "I" },
-    ControlMeta { key: "LookDown", aliases: &[], label: "Right Stick Down (Minigame)", about: "Keyboard Right Stick down fallback (hotwiring/lockpicking).", default_text: "K" },
-    ControlMeta { key: "LookLeft", aliases: &[], label: "Right Stick Left (Minigame)", about: "Keyboard Right Stick left fallback (hotwiring/lockpicking).", default_text: "J" },
-    ControlMeta { key: "LookRight", aliases: &[], label: "Right Stick Right (Minigame)", about: "Keyboard Right Stick right fallback (hotwiring/lockpicking).", default_text: "L" },
+    ControlMeta { key: "MoveUp", aliases: &[], label: "Andar / Acelerar (LS Cima)", about: "Anda a pe, acelera em veiculos com KeyboardDriving=1.", default_text: "W" },
+    ControlMeta { key: "MoveDown", aliases: &[], label: "Recuar / Frear (LS Baixo)", about: "Anda para tras a pe, freia/re da em veiculos com KeyboardDriving=1.", default_text: "S" },
+    ControlMeta { key: "MoveLeft", aliases: &[], label: "Deslizar / Virar a Esquerda", about: "Analogo esquerdo para a esquerda.", default_text: "A" },
+    ControlMeta { key: "MoveRight", aliases: &[], label: "Deslizar / Virar a Direita", about: "Analogo esquerdo para a direita.", default_text: "D" },
+    ControlMeta { key: "Sprint", aliases: &[], label: "Corrida Automatica (Opcional)", about: "Tecla de corrida dedicada opcional ao andar (usa o SprintMode: tap/holda/click/hold). Padrao nenhuma, pois A = Shift, Enter.", default_text: "none" },
+    ControlMeta { key: "RT", aliases: &[], label: "Atirar / Gatilho Direito", about: "Gatilho direito (atira a pe, acelera em aeronaves).", default_text: "Mouse1" },
+    ControlMeta { key: "LT", aliases: &[], label: "Mirar / Gatilho Esquerdo", about: "Gatilho esquerdo (mira a pe, desacelera em aeronaves).", default_text: "Mouse2, Z" },
+    ControlMeta { key: "A", aliases: &[], label: "Correr / Confirmar (A)", about: "Botao A do Xbox: corre, nada mais rapido, confirma nos menus (Shift + Enter por padrao).", default_text: "Shift, Enter" },
+    ControlMeta { key: "B", aliases: &[], label: "Recarregar / Cancelar (B)", about: "Botao B do Xbox (recarrega, cancela/volta).", default_text: "R, Backspace" },
+    ControlMeta { key: "X", aliases: &[], label: "Pular / Golpe (X)", about: "Botao X do Xbox (pula, escala, salto do barco, Auto Drive, Camera 1/2/3 ao segurar, troca de arma atirando do carro).", default_text: "Space, X" },
+    ControlMeta { key: "Y", aliases: &[], label: "Entrar / Sair do Veiculo (Y)", about: "Botao Y do Xbox.", default_text: "F" },
+    ControlMeta { key: "LB", aliases: &[], label: "Roda de Armas / Arsenal (LB)", about: "Left Bumper do Xbox.", default_text: "Tab, Mouse4" },
+    ControlMeta { key: "RB", aliases: &[], label: "Capa / Atirar do Carro (RB)", about: "Right Bumper do Xbox.", default_text: "Q, Mouse5" },
+    ControlMeta { key: "LS", aliases: &[], label: "Agachar / Buzina (LS)", about: "Clique do analogo esquerdo do Xbox (agacha a pe, buzina em veiculos, marcha em aeronaves).", default_text: "Ctrl" },
+    ControlMeta { key: "RS", aliases: &[], label: "Olhar para Tras (RS)", about: "Clique do analogo direito do Xbox.", default_text: "C, Mouse3" },
+    ControlMeta { key: "Focus", aliases: &[], label: "Foco / Especial (LS+RS)", about: "LS + RS apertados ao mesmo tempo, numa tecla so.", default_text: "CapsLock" },
+    ControlMeta { key: "Menu", aliases: &[], label: "Pausa / Menu (Start)", about: "Abre o menu de pausa.", default_text: "Esc, P, M" },
+    ControlMeta { key: "View", aliases: &[], label: "Camera / Mapa (View)", about: "Troca a distancia da camera ou abre o mapa em aeronaves.", default_text: "V" },
+    ControlMeta { key: "DpadUp", aliases: &[], label: "D-Pad Cima (Celular)", about: "D-Pad para cima / Celular.", default_text: "1, Up" },
+    ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Baixo", about: "D-Pad para baixo / Navegacao rapida.", default_text: "2, Down" },
+    ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Esquerda", about: "D-Pad para a esquerda / Menu do veiculo.", default_text: "3, Left" },
+    ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Direita / Interagir", about: "D-Pad para a direita / Interacao de contexto / Menu do parceiro.", default_text: "E, 4, Right" },
+    ControlMeta { key: "Handbrake", aliases: &[], label: "Freio de Mao (A)", about: "Freio de mao em veiculos terrestres com KeyboardDriving=1 (barcos mantem Space=X para pular).", default_text: "Space" },
+    ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Leme a Esquerda (X)", about: "Leme para a esquerda em aeronaves com KeyboardDriving=1 (Space atira RB quando Q e o leme).", default_text: "Q" },
+    ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Leme a Direita (B)", about: "Leme para a direita em aeronaves com KeyboardDriving=1 (padrao E; Delete desativa).", default_text: "E" },
+    ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Farois do Veiculo (Nativo)", about: "Liga e desliga os farois dos carros sem agachar (precisa de NativeActions=1).", default_text: "H" },
+    ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Arremesso Rapido / Detonar", about: "Arremesso rapido do PC mirando e detona explosivos (precisa de NativeActions=1).", default_text: "G" },
+    ControlMeta { key: "SwitchShoulder", aliases: &["switch_shoulder"], label: "Trocar Ombro (Mirando)", about: "Troca o ombro da camera do PC mirando a pe, sem pular (precisa de NativeActions=1).", default_text: "X" },
+    ControlMeta { key: "Dive", aliases: &["dive"], label: "Mergulhar (Nativo)", about: "Tecla de mergulho do PC embaixo da agua nadando (precisa de NativeActions=1).", default_text: "Ctrl" },
+    ControlMeta { key: "VehicleAim", aliases: &["vehicle_aim"], label: "Mira de Drive-By", about: "Mira de drive-by do PC em carro/barco sem frear nem abrir a Weapon Wheel (precisa de NativeActions=1).", default_text: "Mouse2" },
+    ControlMeta { key: "RightStickMouse", aliases: &["right_stick_mouse"], label: "Mouse -> Analogo Direito", about: "Segure com NativeAim=1 para um analogo direito de 360 graus firme com o mouse (ligar carros/arrombar/pescar).", default_text: "Alt" },
+    ControlMeta { key: "LookUp", aliases: &[], label: "Analogo Direito Cima (Minigame)", about: "Tecla alternativa do analogo direito para cima (ligar carros/arrombar; devolve W/S ao analogo esquerdo em veiculos).", default_text: "I" },
+    ControlMeta { key: "LookDown", aliases: &[], label: "Analogo Direito Baixo (Minigame)", about: "Tecla alternativa do analogo direito para baixo (ligar carros/arrombar).", default_text: "K" },
+    ControlMeta { key: "LookLeft", aliases: &[], label: "Analogo Direito Esquerda (Minigame)", about: "Tecla alternativa do analogo direito para a esquerda (ligar carros/arrombar).", default_text: "J" },
+    ControlMeta { key: "LookRight", aliases: &[], label: "Analogo Direito Direita (Minigame)", about: "Tecla alternativa do analogo direito para a direita (ligar carros/arrombar).", default_text: "L" },
 ];
 
 const DEFAULT_BINDINGS_INI: &str = "\
@@ -1118,17 +1118,17 @@ pub(crate) fn set_wheel_weapon_switch_enabled(on: bool) -> Result<PathBuf, Strin
 
 pub(crate) fn format_binding(control_key: &str) -> String {
     let Some(b) = load_bindings() else {
-        return "(off)".to_owned();
+        return "(desligado)".to_owned();
     };
     let fmt_list = |vks: &[u8]| -> String {
         if vks.is_empty() {
-            "(unbound)".to_owned()
+            "(sem tecla)".to_owned()
         } else {
             vks.iter().copied().map(vk_name).collect::<Vec<_>>().join(", ")
         }
     };
     let fmt_one = |vk: u8| -> String {
-        if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
+        if vk == 0 { "(sem tecla)".to_owned() } else { vk_name(vk) }
     };
     if control_key.eq_ignore_ascii_case("Sprint") {
         return fmt_list(&b.sprint);

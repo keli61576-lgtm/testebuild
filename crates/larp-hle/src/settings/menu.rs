@@ -210,25 +210,25 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.rebind_swallow = true;
             let meta = mnk::CONTROLS[rb.control_idx];
             if vk == 0x1B /* Esc */ {
-                s.menu.note = Some("Rebind cancelled.".to_owned());
+                s.menu.note = Some("Remapeamento cancelado.".to_owned());
             } else if vk == 0x2E /* Delete */ {
                 s.menu.note = Some(match mnk::set_binding(meta.key, None) {
                     Ok(path) => format!(
-                        "Cleared {} (saved {}).",
+                        "Limpou {} (salvo em {}).",
                         meta.label,
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => format!("Cleared {}, could not save ({e}).", meta.label),
+                    Err(e) => format!("Limpou {}, nao salvou ({e}).", meta.label),
                 });
             } else {
                 let name = mnk::vk_name(vk);
                 s.menu.note = Some(match mnk::set_binding(meta.key, Some(vk)) {
                     Ok(path) => format!(
-                        "Bound {} -> {name} ({}).",
+                        "Mapeou {} -> {name} ({}).",
                         meta.label,
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => format!("Could not bind {} -> {name} ({e}).", meta.label),
+                    Err(e) => format!("Nao mapeou {} -> {name} ({e}).", meta.label),
                 });
             }
             show(s);
@@ -394,11 +394,11 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
     let res = match row {
         ControlRow::AimSensitivity => {
             let v = AIM_SENS_STEPS[idx.min(AIM_SENS_STEPS.len() - 1)];
-            mnk::set_aim_sensitivity(v).map(|p| format!("AimSensitivity -> {v:.4} ({})", file_label(&p)))
+            mnk::set_aim_sensitivity(v).map(|p| format!("Sensibilidade da mira -> {v:.4} ({})", file_label(&p)))
         }
         ControlRow::StickSensitivity => {
             let v = STICK_SENS_STEPS[idx.min(STICK_SENS_STEPS.len() - 1)];
-            mnk::set_stick_sensitivity(v).map(|p| format!("Sensitivity -> {v:.3} ({})", file_label(&p)))
+            mnk::set_stick_sensitivity(v).map(|p| format!("Sensibilidade do stick -> {v:.3} ({})", file_label(&p)))
         }
         ControlRow::InvertY => {
             let on = idx != 0;
@@ -445,14 +445,14 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
         ControlRow::PromptStyle => {
             let mode = mnk::PromptMode::ALL.get(idx).copied().unwrap_or_default();
             mnk::set_prompt_mode(mode).map(|p| {
-                format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
+                format!("Prompts -> {} (proximo inicio, {})", mode.as_str(), file_label(&p))
             })
         }
         ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
-        Err(e) => format!("Could not save bindings.ini ({e})."),
+        Err(e) => format!("Nao salvou o bindings.ini ({e})."),
     });
 }
 
@@ -487,7 +487,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         if !mnk::enabled() {
-            s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
+            s.menu.note = Some("Mouse e Teclado inativos (confira Enabled=1 ou o bindings.ini).".to_owned());
             return;
         }
         match row {
@@ -498,10 +498,10 @@ fn act_on_controls(s: &mut State, act: u32) {
             ControlRow::ResetDefaults => {
                 s.menu.note = Some(match mnk::reset_defaults() {
                     Ok(p) => format!(
-                        "Reset controls to defaults ({}).",
+                        "Controles restaurados ao padrao ({}).",
                         p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => format!("Could not reset bindings.ini ({e})."),
+                    Err(e) => format!("Nao restaurou o bindings.ini ({e})."),
                 });
             }
             _ => s.menu.edit = Some(control_current_idx(row)),
@@ -560,7 +560,7 @@ fn act_on(s: &mut State, act: u32) {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
                 s.menu.note = Some(format!(
-                    "Fixed by {var} in the environment: not changed here."
+                    "Fixado por {var} no ambiente: nao muda aqui."
                 ))
             }
             None => s.menu.edit = Some(index(s.opts[o].wanted)),
@@ -591,23 +591,23 @@ fn change(s: &mut State, o: usize, to: Pick) {
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
     let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
+        Ok(()) => format!("gravado em {}", s.path.display()),
+        Err(e) => format!("nao gravado em {} ({e})", s.path.display()),
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
-            if w == When::Now { "at once, by the layer" } else { "at the title's frame reset, which the layer asks for" }
+            if w == When::Now { "na hora, pela camada" } else { "na reinicializacao de quadro do jogo, que a camada pede" }
                 .to_owned()
         }
         w @ (When::Now | When::Reset) => {
             opt.queued = Some(to);
             QUEUED.store(true, std::sync::atomic::Ordering::Release);
-            if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
+            if w == When::Now { "na hora" } else { "na hora, pela reinicializacao de quadro do jogo" }.to_owned()
         }
-        When::Start(why) => format!("at the next start ({why})"),
+        When::Start(why) => format!("no proximo inicio ({why})"),
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
@@ -647,16 +647,16 @@ fn rule() -> Row {
 
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => ("now", Tone::Now),
-        When::Reset => ("now, resets", Tone::Now),
-        When::Start(_) => ("next start", Tone::Later),
+        When::Now => ("agora", Tone::Now),
+        When::Reset => ("agora, reinicia", Tone::Now),
+        When::Start(_) => ("proximo inicio", Tone::Later),
     }
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
+    let mut title = vec![span(1, "Configuracoes", Tone::Heading)];
     let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
+    for (i, name) in ["Graficos", "Experimental", "Controles"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
@@ -673,73 +673,73 @@ fn title_bar(page: usize) -> Row {
 fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     match r {
         ControlRow::AimSensitivity => (
-            "Aim sensitivity",
+            "Sensibilidade da mira",
             format!("{:.4}", mnk::aim_sensitivity()),
-            "now",
-            "1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.",
+            "agora",
+            "Sensibilidade nativa 1:1 do mouse (rad/ponto). Atalhos: [ e ] ajustam na hora.",
         ),
         ControlRow::StickSensitivity => (
-            "Stick sensitivity",
+            "Sensibilidade do stick",
             format!("{:.3}", mnk::stick_sensitivity()),
-            "now",
-            "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
+            "agora",
+            "Velocidade do mouse no analgico direito (usada na roda de armas e no Alt RightStickMouse).",
         ),
         ControlRow::InvertY => (
-            "Invert Y",
+            "Inverter Y",
             if mnk::invert_y() { "on" } else { "off" }.to_owned(),
-            "now",
-            "Invert vertical 1:1 mouse aiming.",
+            "agora",
+            "Inverter a mira vertical 1:1 do mouse.",
         ),
         ControlRow::SprintMode => (
-            "Sprint mode",
+            "Modo de corrida",
             mnk::sprint_mode().as_str().to_owned(),
-            "now",
-            "Optional Auto-Sprint mode: tap (auto-tap A), holda (hold A), click/hold (LS for Standard FPS).",
+            "agora",
+            "Corrida automatica opcional: tap (aperta A), holda (segura A), click/hold (LS no FPS padrao).",
         ),
         ControlRow::KeyboardDriving => (
-            "Keyboard driving",
+            "Dirigir com teclado",
             if mnk::keyboard_driving_setting() { "on" } else { "off" }.to_owned(),
-            "now",
-            "W/S gas/brake, Shift/Ctrl lean, Space handbrake (boats keep jump), Q/E aircraft yaw. F5 toggles.",
+            "agora",
+            "W/S acelera/freia, Shift/Ctrl inclina, Space freio de mao (barcos mantem pulo), Q/E leme. F5 alterna.",
         ),
         ControlRow::VehicleAutoCenter => (
-            "Vehicle auto-center",
+            "Centralizar camera do veiculo",
             match mnk::vehicle_auto_center_mode() {
                 AutoCenterMode::Off => "off",
-                AutoCenterMode::Auto => "auto (1.5s)",
+                AutoCenterMode::Auto => "auto (1,5s)",
                 AutoCenterMode::On => "on",
             }
             .to_owned(),
-            if crate::vehicle::auto_center_hook_active() { "now" } else { "next start" },
-            "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
+            if crate::vehicle::auto_center_hook_active() { "agora" } else { "proximo inicio" },
+            "Camera que segue o veiculo: auto (mouse 1,5s), off (nunca) ou on (original). F8 alterna na hora.",
         ),
         ControlRow::NativeActions => (
-            "Native PC actions",
+            "Acoes nativas de PC",
             if mnk::native_actions_enabled() { "on" } else { "off" }.to_owned(),
-            "now",
-            "Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
+            "agora",
+            "Controles nativos do GTA VI: roda de armas, H farois, G arremesso, X ombro, Ctrl mergulho, mira de carro.",
         ),
         ControlRow::WheelWeaponSwitch => (
-            "Wheel weapon switch",
+            "Trocar arma na roda",
             if mnk::wheel_weapon_switch_enabled() { "on" } else { "off" }.to_owned(),
-            "now",
-            "Scroll wheel cycles weapons on foot and items inside Weapon Wheel (Map zoom and Menus unaffected).",
+            "agora",
+            "A roda do mouse troca armas a pe e itens na Weapon Wheel (zoom do mapa e menus nao mudam).",
         ),
         ControlRow::PromptStyle => (
-            "Button prompts",
+            "Icones dos botoes",
             mnk::prompt_mode().as_str().to_owned(),
-            "next start",
-            "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
+            "proximo inicio",
+            "Estilo dos icones na tela: auto (teclas do PC pelo bindings.ini), keys, xbox ou playstation.",
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
-            (m.label, mnk::format_binding(m.key), "rebind", m.about)
+            (m.label, mnk::format_binding(m.key), "remapear", m.about)
         }
         ControlRow::ResetDefaults => (
-            "Reset controls to defaults",
-            "press Enter".to_owned(),
-            "now",
-            "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
+            "Restaurar controles ao padrao",
+            "aperte Enter".to_owned(),
+            "agora",
+            "Volta todos os ajustes e mapeamentos de Mouse e Teclado ao padrao no bindings.ini.",
         ),
     }
 }
@@ -753,7 +753,7 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
+            span(1, "Mouse e Teclado ao vivo (deixe o preset Controls do jogo em Classic).", Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
         ],
     ));
@@ -768,14 +768,14 @@ fn show_controls(s: &State) {
         let (label, value, when, _) = control_row_view(item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
-            "next start" => Tone::Later,
-            "rebind" => Tone::Dim,
+            "proximo inicio" => Tone::Later,
+            "remapear" => Tone::Dim,
             _ => Tone::Now,
         };
         let mut spans = vec![span(LABEL_AT, label, label_tone)];
         if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
-            spans.push(span(WHEN_AT, "listening", Tone::Later));
+            spans.push(span(VALUE_AT, "[ Aperte uma tecla... ]", Tone::Later));
+            spans.push(span(WHEN_AT, "ouvindo", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
             spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
             spans.push(span(WHEN_AT, when, when_tone));
@@ -795,11 +795,11 @@ fn show_controls(s: &State) {
     }
 
     let effect_text = if s.menu.rebind.is_some() {
-        "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
+        "Aperte qualquer tecla ou Mouse1..Mouse5 para mapear. Esc cancela; Delete limpa.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
+        format!("Padrao: {}. Vale na hora e salva no bindings.ini.", mnk::CONTROLS[i].default_text)
     } else {
-        "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.".to_owned()
+        "Vale na hora e salva no bindings.ini. Atalhos: F5 a pe, F6 cursor, F8 auto-centralizar, [/] sensibilidade.".to_owned()
     };
     let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
@@ -811,8 +811,8 @@ fn show_controls(s: &State) {
     }
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
-        Some(p) => format!("File: {}", p.display()),
-        None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
+        Some(p) => format!("Arquivo: {}", p.display()),
+        None => "Inativo: Mouse e Teclado desligados (LARP_MNK=0, Enabled=0 ou bindings.ini invalido).".to_owned(),
     });
     let max_status = (COLUMNS - 2) as usize;
     let status = if status.chars().count() > max_status {
@@ -831,11 +831,11 @@ fn show_controls(s: &State) {
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Tecla ou Mouse1-5   Esc cancela   Delete limpa"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Esq/Dir escolhe   A/Enter confirma   B/Esc cancela"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Cima/Baixo move  Esq/Dir aba  Enter editar/remapear  Esc fechar  F10 ocultar"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
@@ -854,8 +854,8 @@ fn show(s: &State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
+        Page::Picture => "Lidas no codigo do jogo.",
+        Page::Untested => "Lidas pelo jogo; o efeito delas neste PC nao e conhecido.",
     };
     rows.push(row(
         Band::Plain,
@@ -877,7 +877,7 @@ fn show(s: &State) {
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
-                spans.push(span(WHEN_AT, "environment", Tone::Fixed));
+                spans.push(span(WHEN_AT, "ambiente", Tone::Fixed));
             }
             (None, Some(e)) => {
                 spans.push(span(
@@ -913,7 +913,7 @@ fn show(s: &State) {
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
-                format!("Fixed by {var}={text} in the environment; the file's value is not used."),
+                format!("Fixado por {var}={text} no ambiente; o valor do arquivo nao vale."),
                 Tone::Fixed,
                 String::new(),
             ),
@@ -925,7 +925,7 @@ fn show(s: &State) {
                     Tone::Later
                 };
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    format!("This run: {}.", o.text(o.running))
+                    format!("Nesta partida: {}.", o.text(o.running))
                 } else {
                     super::ours_status(o.def.target)
                 };
@@ -947,16 +947,16 @@ fn show(s: &State) {
             Band::Plain,
             vec![span(
                 1,
-                "No hooks for this build: the title's settings are not changed.",
+                "Sem hooks neste build: as configuracoes do jogo nao mudam.",
                 Tone::Fixed,
             )],
         );
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Esq/Dir escolhe   A/Enter confirma   B/Esc cancela"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        "Cima/Baixo move   Esq/Dir pagina   A/Enter muda   B/Esc fecha   F10 ocultar"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {

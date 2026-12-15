@@ -210,22 +210,22 @@ pub fn live() -> bool {
 /// when what is asked is taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
-        return format!("Not there: {why}.");
+        return format!("Nao esta aqui: {why}.");
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
     if matches!(asked, DLSS | FSR | XESS) && !ready(asked) {
-        let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
-        said.push(format!("{} not there: {why}.", name(asked)));
+        let why = MISSING[asked as usize - 1].get().map_or("nao preparado", String::as_str);
+        said.push(format!("{} nao esta aqui: {why}.", name(asked)));
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
-            said.push(if live() { "Waits for the title's frame reset." } else { "Taken at the next start." }.to_owned());
+            said.push(if live() { "Espera a reinicializacao de quadro do jogo." } else { "Vale no proximo inicio." }.to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push("DLSS answers.".to_owned()),
-            FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
-            XESS => said.push(crate::xess::version().map_or("XeSS answers.".to_owned(), |v| format!("XeSS {v} answers."))),
+            DLSS => said.push("DLSS responde.".to_owned()),
+            FSR => said.push(crate::fsr::version().map_or("FSR responde.".to_owned(), |v| format!("FSR {v} responde."))),
+            XESS => said.push(crate::xess::version().map_or("XeSS responde.".to_owned(), |v| format!("XeSS {v} responde."))),
             _ => {}
         },
     }
