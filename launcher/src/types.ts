@@ -111,6 +111,8 @@ export interface Bootstrap {
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
+  cpu: string | null
+  ramBytes: number | null
   logicalCores: number
   os: string
 }
