@@ -13,7 +13,9 @@ fn enabled(var: &str) -> bool {
 
 pub(crate) fn release_held() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| enabled("LARP_OPT_RELEASE_HELD"))
+    // On by default (same A/B benchmark as `enabled` above); `=0`/`off` restores
+    // the older drain path.
+    *ENABLED.get_or_init(|| crate::enabled_by_default("LARP_OPT_RELEASE_HELD"))
 }
 
 const STRIPES: usize = 64;
