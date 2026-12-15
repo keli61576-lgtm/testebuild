@@ -510,7 +510,6 @@ function renderTitleStrip(): string {
 }
 
 function renderHeader(): string {
-  const version = boot?.appVersion ?? '0.6.1'
   const missingRuntimes = packages.filter((p) => p.status === 'Missing').length
   const customSettingsCount = Object.keys(settingsValues).length
   const isBusy = Boolean(processStatus?.active)
@@ -528,7 +527,6 @@ function renderHeader(): string {
       <div class="vice-header-left">
         <div class="vice-title-row">
           <h1 class="vice-title">Apex Launcher</h1>
-          <span class="vice-version">v${esc(version)}</span>
         </div>
         <nav class="vice-tabstrip" aria-label="Abas principais">
           <button type="button" class="tab-nav-cap" data-tab-step="-1" title="Aba anterior (Alt+Seta Esquerda)">Q</button>
