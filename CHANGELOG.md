@@ -5,6 +5,7 @@
 ### Rendering and memory
 - On cards whose memory is oversubscribed — the card's use past its budget, not only past the target — the streaming pressure now thins streamed textures all the way up its ladder instead of stopping at its card-past-target level. On a 4 GB laptop this engages when the card is genuinely out of room (measured at 4.6 GB of a 3.4 GB budget in a reported run) and gives the title's own streaming room to shed far and middle detail; the nearest textures keep their detail longest, and the pressure returns to its old behavior as soon as the card is back inside its budget.
 - At that pressure's top, past the budget, the farthest streamed textures give up one more detail level than before. What is near the camera keeps its detail, and the deep thinning stops as soon as the card is back inside its budget.
+- If the card stays past its budget at that pressure's top, the pressure now asks for a final stage where every band, the nearest ones included, gives up one more detail level. It is counted only at the top, so a scene's passing spike does not take it, and it lowers itself away as soon as the budget's room is back. Cards whose memory is not oversubscribed never reach it.
 
 ### Launcher and input
 - On hybrid-graphics notebooks (Optimus), Play and Prepare Shaders now set the Windows per-executable GPU preference (high performance) for the runtime and the game executable, so Windows does not run the game on the integrated GPU. A preference already set in Graphics Settings is left alone.

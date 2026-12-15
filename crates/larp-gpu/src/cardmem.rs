@@ -252,11 +252,15 @@ static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
 /// | 2     | 1               | 1      | 0             |
 /// | 3     | 2               | 1      | 1             |
 /// | 4     | 2               | 2      | 2             |
+/// | 5     | 3               | 3      | 3             |
 ///
 /// With the card past its budget ([`CARD_OVER_BUDGET`]), level 4 takes one
 /// level more from the far bands: what is near the camera keeps its detail,
 /// and the driver is not left to evict or spill for the card's own memory.
-/// (LarpCity PR #5691.)
+/// Level 5 — the deep stage, reached only after the card has stayed past
+/// its budget at the top ([`SUSTAINED_FRAMES`]) — takes a level from every
+/// band: the thinning below it has not given the budget's room back, and
+/// the pressure leaves it as soon as that room is. (LarpCity PR #5691.)
 pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
     let far = band <= 1;
     match level {
@@ -264,13 +268,15 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
         1 => u32::from(far),
         2 => u32::from(band <= 2),
         3 => 1 + u32::from(far),
-        _ => MOST_TEXTURE_DROP + u32::from(far && CARD_OVER_BUDGET.load(Relaxed)),
+        4 => MOST_TEXTURE_DROP + u32::from(far && CARD_OVER_BUDGET.load(Relaxed)),
+        _ => MOST_TEXTURE_DROP + 1,
     }
 }
 
 /// Whether the card's use is past its budget: the pressure's regime where
-/// level 4 thins the far bands one level deeper ([`adaptive_drop`]), set
-/// and cleared by the frame (`pressure_tick`).
+/// level 4 thins the far bands one level deeper ([`adaptive_drop`]) and
+/// level 5, the deep stage, thins every band ([`Pressure`]); set and
+/// cleared by the frame (`pressure_tick`).
 static CARD_OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The streaming pressure: how far the streamed textures are thinned below
@@ -292,7 +298,10 @@ static CARD_OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// down one after a calm of [`LOWER_FRAMES`] frames (no refusals, the pool
 /// under nine tenths of its budget, the card under its target), the calm
 /// asked for doubling each time a lowering is undone soon after
-/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
+/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. At the top past
+/// the budget for [`SUSTAINED_FRAMES`] frames in a row, it asks for the
+/// deep stage ([`DEEPEST`]), where every band gives up a level
+/// ([`adaptive_drop`]); it leaves it lowering as ever. A card with room
 /// stays at level 0: nothing changes there.
 /// (LarpCity PR #5691.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +310,8 @@ pub(crate) struct Pressure {
     /// Frames in a row under pressure, and calm.
     hot: u32,
     calm: u32,
+    /// Frames at the top in a row past the budget ([`SUSTAINED_FRAMES`]).
+    soaked: u32,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
     /// Frames since the last lowering (saturating).
@@ -323,6 +334,15 @@ pub(crate) struct Sample {
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
+/// One past [`MOST_PRESSURE`]: the deep stage, where even the nearest band
+/// gives up a level ([`adaptive_drop`]). The pressure asks for it only
+/// after the card has stayed past its budget at the top
+/// ([`SUSTAINED_FRAMES`]), and leaves it lowering as ever.
+pub(crate) const DEEPEST: u32 = MOST_PRESSURE + 1;
+/// The frames at the top past the budget the deep stage asks for: about a
+/// quarter of a minute at 30, long enough that a scene's passing spike does
+/// not take it.
+const SUSTAINED_FRAMES: u32 = 450;
 /// The most the card past its target raises the pressure to (far and middle
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
@@ -339,11 +359,24 @@ impl Default for Pressure {
 
 impl Pressure {
     /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, soaked: 0, bounces: 0, since_lower: u32::MAX };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
+        // At the top, the card's staying past its budget asks for the deep
+        // stage: the thinning so far has not given the budget's room back,
+        // and residency has the say there. A spike does not: it is counted
+        // at the top only, and any frame back inside the budget undoes it.
+        if s.card_over_budget && self.level >= MOST_PRESSURE {
+            self.soaked = self.soaked.saturating_add(1);
+        } else {
+            self.soaked = 0;
+        }
+        if self.level == MOST_PRESSURE && self.soaked >= SUSTAINED_FRAMES {
+            self.level = DEEPEST;
+            return Some(self.level);
+        }
         // The card past its target raises only to CARD_OVER_MOST and holds
         // there: much of its use is no streamed texture's (the runtime's,
         // the title's targets and geometry), and thinning the near ones for
@@ -368,8 +401,9 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || (s.card_over && self.level <= most) {
-            // Full but taking what it asks: hold.
+        if s.pool_milli >= 900 || s.card_over_budget || (s.card_over && self.level <= most) {
+            // Full but taking what it asks for, or still past the budget:
+            // hold.
             self.calm = 0;
             return None;
         }
@@ -417,16 +451,29 @@ pub(crate) fn pressure_tick(frame: u64) {
     }
     if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
-        tracing::info!(
-            level,
-            pool_mb = used >> 20,
-            budget_mb = budget >> 20,
-            refused,
-            card_over,
-            card_over_budget,
-            "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
-             chooses); the nearest keep their detail longest"
-        );
+        if level == DEEPEST {
+            tracing::info!(
+                level,
+                pool_mb = used >> 20,
+                budget_mb = budget >> 20,
+                refused,
+                card_over,
+                card_over_budget,
+                "streaming pressure: the card has stayed past its budget, so every band is thinned to level \
+                 {DEEPEST} of {DEEPEST}; the pressure leaves it as the budget's room is back"
+            );
+        } else {
+            tracing::info!(
+                level,
+                pool_mb = used >> 20,
+                budget_mb = budget >> 20,
+                refused,
+                card_over,
+                card_over_budget,
+                "streaming pressure: far streamed textures thinned to level {level} of {DEEPEST} (0: as the title \
+                 chooses); the nearest keep their detail longest"
+            );
+        }
     }
     drop(g);
     // The pool's budget follows a new scene's demand while the card has room
@@ -866,7 +913,9 @@ mod tests {
         const PAST_BUDGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
         let mut p = Pressure::default();
         assert_eq!(run(&mut p, PAST_BUDGET, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
-        assert!(run(&mut p, PAST_BUDGET, 10_000).is_empty());
+        // Held at the most until the card has stayed past the budget long
+        // enough for the deep stage (`staying_past_the_budget_...`).
+        assert!(run(&mut p, PAST_BUDGET, SUSTAINED_FRAMES - RAISE_FRAMES - 1).is_empty());
         // A card past its target but inside its budget still stops at the
         // card's most.
         const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
@@ -888,6 +937,28 @@ mod tests {
         // Back inside the budget, the deep thinning goes away.
         CARD_OVER_BUDGET.store(false, Relaxed);
         assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn staying_past_the_budget_the_near_bands_give_up_a_level_too() {
+        const PAST_BUDGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, PAST_BUDGET, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        // At the top, the budget alone holds the deep stage off for a
+        // while.
+        assert!(run(&mut p, PAST_BUDGET, SUSTAINED_FRAMES - 1).is_empty());
+        // The card's staying past it asks for it: every band gives up a
+        // level.
+        assert_eq!(run(&mut p, PAST_BUDGET, 1), [DEEPEST]);
+        assert_eq!((0..=3).map(|b| adaptive_drop(p.level, b)).collect::<Vec<_>>(), [3, 3, 3, 3]);
+        // Held there while the budget is oversubscribed.
+        assert!(run(&mut p, PAST_BUDGET, 10_000).is_empty());
+        // The budget's room back, it lowers itself down through the top
+        // and out.
+        const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_over_budget: false };
+        let levels = run(&mut p, CALM, LOWER_FRAMES * DEEPEST + 10);
+        assert_eq!(levels.first(), Some(&MOST_PRESSURE));
+        assert_eq!(levels.last(), Some(&0));
     }
 
     #[test]
