@@ -9,6 +9,7 @@ import {
   SETTING_CATALOG,
   SETTING_SECTIONS,
   formatChoiceLabel,
+  optimizeForHardware,
   type SettingTabTarget,
 } from './catalog'
 import './style.css'
@@ -1034,42 +1035,91 @@ function renderPerformanceTab(): string {
   if (!config) return ''
   const query = settingSearch.trim().toLowerCase()
 
-  const filteredPresets = PERFORMANCE_PRESETS.filter(
-    (p) =>
+  const vramGb = hardware?.vramBytes != null ? Math.max(1, Math.round(hardware.vramBytes / (1024 * 1024 * 1024))) : null
+  const ramGb = hardware?.ramBytes != null ? Math.max(1, Math.round(hardware.ramBytes / (1024 * 1024 * 1024))) : null
+  const optimizePreset = hardware ? optimizeForHardware(hardware) : null
+  const resetPreset = PERFORMANCE_PRESETS.find((p) => p.id === 'reset')
+
+  const perfRows: {
+    id: string
+    title: string
+    subtitle: string
+    description: string
+    meta: { label: string; value: string }[]
+    action: 'optimize' | 'reset' | null
+  }[] = [
+    {
+      id: 'preset:pc',
+      title: 'Seu PC',
+      subtitle: hardware
+        ? `${hardware.gpu ?? 'Placa de video nao detectada'}${vramGb != null ? ` · ${vramGb} GB VRAM` : ''}`
+        : 'Detectando hardware...',
+      description: hardware
+        ? `${hardware.cpu ?? 'Processador nao detectado'}${ramGb != null ? `; ${ramGb} GB de memoria RAM` : ''}; ${hardware.logicalCores} nucleos logicos; ${hardware.os}.`
+        : 'O hardware e identificado ao abrir o jogo.',
+      meta: [
+        { label: 'Processador', value: hardware?.cpu ?? 'Nao detectado' },
+        { label: 'Memoria RAM', value: ramGb != null ? `${ramGb} GB` : 'Nao detectada' },
+        { label: 'Placa de video', value: hardware?.gpu ?? 'Nao detectada' },
+        { label: 'VRAM', value: vramGb != null ? `${vramGb} GB` : 'Nao detectada' },
+        { label: 'Sistema', value: hardware?.os ?? 'Nao detectado' },
+      ],
+      action: null,
+    },
+    {
+      id: 'preset:optimize',
+      title: 'Otimizar para seu PC',
+      subtitle: optimizePreset?.subtitle ?? 'Hardware ainda nao detectado',
+      description:
+        optimizePreset?.details ??
+        'Nao foi possivel identificar o hardware deste PC; abra as configuracoes do jogo e volte aqui.',
+      meta: [{ label: 'Tipo', value: 'Otimizacao Automatica' }],
+      action: 'optimize',
+    },
+    {
+      id: 'preset:reset',
+      title: resetPreset?.title ?? 'Restaurar Padrao Limpo',
+      subtitle: resetPreset?.subtitle ?? 'Remove customizacoes graficas de settings.ini',
+      description: resetPreset?.details ?? 'Volta todas as configuracoes graficas para o estado padrao original do motor.',
+      meta: [{ label: 'Tipo', value: 'Restauracao Completa' }],
+      action: 'reset',
+    },
+  ]
+
+  const filteredPerfRows = perfRows.filter(
+    (row) =>
       !query ||
-      p.title.toLowerCase().includes(query) ||
-      p.subtitle.toLowerCase().includes(query) ||
-      p.details.toLowerCase().includes(query),
+      row.title.toLowerCase().includes(query) ||
+      row.subtitle.toLowerCase().includes(query) ||
+      row.description.toLowerCase().includes(query),
   )
 
   const presetsHtml =
-    filteredPresets.length === 0
+    filteredPerfRows.length === 0
       ? ''
       : `
       <div class="setting-group">
-        <div class="section-heading">Perfis Prontos (1 Clique)</div>
-        ${filteredPresets
-          .map((preset) => {
+        <div class="section-heading">Otimizacao (1 Clique)</div>
+        ${filteredPerfRows
+          .map((row) => {
             const id = registerItem({
-              id: `preset:${preset.id}`,
-              title: preset.title,
-              description: preset.details,
-              meta: [
-                { label: 'Resumo', value: preset.subtitle },
-                {
-                  label: 'Tipo',
-                  value: preset.id === 'reset' ? 'Restauracao Completa' : 'Otimizacao Automatica',
-                },
-              ],
+              id: row.id,
+              title: row.title,
+              description: row.description,
+              meta: row.meta,
             })
             return `
               <div class="vice-row${focusedId === id ? ' selected' : ''}" data-focus-id="${esc(id)}">
                 <div class="vice-row-info">
-                  <div class="vice-row-label">${esc(preset.title)}</div>
-                  <div class="vice-row-sub">${esc(preset.subtitle)}</div>
+                  <div class="vice-row-label">${esc(row.title)}</div>
+                  <div class="vice-row-sub">${esc(row.subtitle)}</div>
                 </div>
                 <div class="vice-row-control">
-                  <button type="button" class="vice-btn vice-btn-primary vice-btn-sm" data-preset="${preset.id}" data-row-focus="${esc(id)}">Aplicar</button>
+                  ${
+                    row.action === null
+                      ? ''
+                      : `<button type="button" class="vice-btn vice-btn-primary vice-btn-sm" data-preset="${row.action}" data-row-focus="${esc(id)}">Aplicar</button>`
+                  }
                 </div>
               </div>
             `
@@ -2130,10 +2180,18 @@ function installGlobalCaptureListeners(): void {
   )
 }
 
-async function applyPerformancePreset(id: '4gb' | 'balanced' | 'quality' | 'reset'): Promise<void> {
+async function applyPerformancePreset(id: 'optimize' | 'reset'): Promise<void> {
   if (!config) return
-  const preset = PERFORMANCE_PRESETS.find((p) => p.id === id)
-  if (!preset) return
+  const preset =
+    id === 'optimize'
+      ? hardware
+        ? optimizeForHardware(hardware)
+        : null
+      : PERFORMANCE_PRESETS.find((p) => p.id === 'reset')
+  if (!preset) {
+    showToast('Hardware nao identificado ainda; abra as configuracoes do jogo e tente de novo.', true)
+    return
+  }
 
   if (id === 'reset') {
     const cleanBatch: Values = {}
@@ -2593,7 +2651,7 @@ function wireHandlers(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.onclick = (ev) => {
       ev.stopPropagation()
-      const id = btn.dataset.preset as '4gb' | 'balanced' | 'quality' | 'reset'
+      const id = btn.dataset.preset as 'optimize' | 'reset'
       void applyPerformancePreset(id)
     }
   })

@@ -5,8 +5,67 @@ use serde::Serialize;
 pub struct Hardware {
     pub gpu: Option<String>,
     vram_bytes: Option<usize>,
+    /// The processor's name, as Windows keeps it in its registry.
+    cpu: Option<String>,
+    /// Total physical memory, in bytes, as Windows reports it.
+    ram_bytes: Option<u64>,
     logical_cores: usize,
     os: String,
+}
+
+#[cfg(windows)]
+fn cpu_name() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+        REG_SZ,
+    };
+    use windows::core::w;
+
+    let mut key = HKEY::default();
+    // SAFETY: a plain registry read of the processor's own description; the
+    // key handle is closed below and the buffer outlives the calls.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return None;
+    }
+    let mut kind = REG_SZ;
+    let mut data = [0u8; 256];
+    let mut size = data.len() as u32;
+    let read = unsafe {
+        RegQueryValueExW(
+            key,
+            w!("ProcessorNameString"),
+            None,
+            Some(&mut kind),
+            Some(data.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    unsafe { let _ = RegCloseKey(key); }
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let end = (size as usize).min(data.len());
+    let name = String::from_utf16_lossy(
+        &data[..end]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .trim_end_matches('\0')
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+    (!name.is_empty()).then_some(name)
 }
 
 #[cfg(windows)]
@@ -18,7 +77,7 @@ pub fn detect() -> Hardware {
                 CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
                 DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
             },
-            System::SystemInformation::OSVERSIONINFOW,
+            System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW},
         },
         core::Interface,
     };
@@ -65,6 +124,15 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let ram_bytes = if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() {
+        Some(memory.ullTotalPhys)
+    } else {
+        None
+    };
     Hardware {
         gpu: adapter.as_ref().map(|desc| {
             String::from_utf16_lossy(&desc.Description)
@@ -72,6 +140,8 @@ pub fn detect() -> Hardware {
                 .to_owned()
         }),
         vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
+        cpu: cpu_name(),
+        ram_bytes,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
     }
@@ -82,6 +152,8 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vram_bytes: None,
+        cpu: None,
+        ram_bytes: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
     }
