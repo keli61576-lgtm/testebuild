@@ -50,7 +50,7 @@ fn cpu_name() -> Option<String> {
             Some(&mut size),
         )
     };
-    let _ = RegCloseKey(key);
+    unsafe { let _ = RegCloseKey(key); }
     if read != ERROR_SUCCESS {
         return None;
     }
