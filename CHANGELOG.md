@@ -8,6 +8,7 @@
 - If the card stays past its budget at that pressure's top, the pressure now asks for a final stage where every band, the nearest ones included, gives up one more detail level. It is counted only at the top, so a scene's passing spike does not take it, and it lowers itself away as soon as the budget's room is back. Cards whose memory is not oversubscribed never reach it.
 
 ### Launcher and input
+- The header shows the title alone: the version string next to it is gone.
 - On hybrid-graphics notebooks (Optimus), Play and Prepare Shaders now set the Windows per-executable GPU preference (high performance) for the runtime and the game executable, so Windows does not run the game on the integrated GPU. A preference already set in Graphics Settings is left alone.
 - Shader preparation reports progress during discovery and skips unrelated files on the second pass ([Altroo, #690](https://github.com/skuza-oss/vodka/pull/690)). Existing shader and pipeline caches remain valid.
 - The van door minigame now recognizes mouse movement without holding Alt ([joldibaev, #683](https://github.com/skuza-oss/vodka/pull/683)).
