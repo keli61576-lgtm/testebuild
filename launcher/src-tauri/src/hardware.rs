@@ -86,3 +86,30 @@ pub fn detect() -> Hardware {
         os: std::env::consts::OS.to_owned(),
     }
 }
+
+/// Whether the machine reports more than one hardware adapter: hybrid
+/// graphics (Optimus), where Windows may run a process on the integrated
+/// GPU unless the executable's own GPU preference says otherwise.
+#[cfg(windows)]
+pub(crate) fn hybrid_graphics() -> bool {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    };
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()
+            .is_some_and(|factory| {
+                (0..)
+                    .map_while(|index| factory.EnumAdapters1(index).ok())
+                    .filter_map(|adapter| adapter.GetDesc1().ok())
+                    .filter(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+                    .count()
+                    > 1
+            })
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hybrid_graphics() -> bool {
+    false
+}

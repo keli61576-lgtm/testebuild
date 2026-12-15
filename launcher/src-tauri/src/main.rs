@@ -2,6 +2,7 @@
 
 mod bindings;
 mod config;
+mod gpupref;
 mod hardware;
 mod pcsetup;
 mod process;

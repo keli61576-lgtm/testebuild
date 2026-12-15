@@ -783,6 +783,18 @@ impl Runner {
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
+        // On hybrid-graphics notebooks, Windows may run the game on the
+        // integrated GPU unless the executable's GPU preference says
+        // otherwise (`crate::gpupref`).
+        #[cfg(windows)]
+        if kind != Kind::Profile {
+            for note in crate::gpupref::ensure_high_performance(&[
+                &config.paths.larp_exe,
+                &config.paths.game_dir.join(GAME_EXE),
+            ]) {
+                output.note(note);
+            }
+        }
         match kind {
             Kind::Play => {
                 warn_foreign_shaders(config, root, output);
