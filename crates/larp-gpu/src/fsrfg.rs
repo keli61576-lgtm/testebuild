@@ -177,6 +177,12 @@ fn hdr(picture: DXGI_FORMAT) -> bool {
         || (picture == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active())
 }
 
+/// Returns `(near, far)` ordered regardless of whether the title swapped the pair for inverted depth.
+#[inline]
+fn ordered_planes(planes: [f32; 2]) -> (f32, f32) {
+    (planes[0].min(planes[1]), planes[0].max(planes[1]))
+}
+
 fn transfer_and_luminance(picture: DXGI_FORMAT) -> (u32, [f32; 2]) {
     if picture == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active() {
         (TRANSFER_PQ, [0.0, 10000.0])
@@ -307,6 +313,8 @@ impl Context {
         if result != OK {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
+        let (near, far) = ordered_planes(f.planes);
+        let frame_ms = if f.frame_ms.is_finite() { f.frame_ms.clamp(1.0, 250.0) } else { 33.3 };
         let prepare = Prepare {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2),
             frame,
@@ -315,10 +323,10 @@ impl Context {
             render: f.render,
             jitter: f.jitter,
             vectors_scale: f.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
-            frame_ms: f.frame_ms,
+            frame_ms,
             reset: f.reset,
-            near: f.planes[0],
-            far: f.planes[1],
+            near,
+            far,
             fov: f.fov,
             // As AMD's sample: the runtime's own unit.
             meters: 0.0,
@@ -355,5 +363,16 @@ impl Context {
             return Err(format!("the generation returned FidelityFX {result}"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordered_planes;
+
+    #[test]
+    fn ordered_planes_normalizes_swapped_inverted_planes() {
+        assert_eq!(ordered_planes([10_000.0, 0.15]), (0.15, 10_000.0));
+        assert_eq!(ordered_planes([0.15, 10_000.0]), (0.15, 10_000.0));
     }
 }
