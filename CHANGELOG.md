@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Rendering and memory
+- On cards whose memory is oversubscribed — the card's use past its budget, not only past the target — the streaming pressure now thins streamed textures all the way up its ladder instead of stopping at its card-past-target level. On a 4 GB laptop this engages when the card is genuinely out of room (measured at 4.6 GB of a 3.4 GB budget in a reported run) and gives the title's own streaming room to shed far and middle detail; the nearest textures keep their detail longest, and the pressure returns to its old behavior as soon as the card is back inside its budget.
+
 ### Launcher and input
 - On hybrid-graphics notebooks (Optimus), Play and Prepare Shaders now set the Windows per-executable GPU preference (high performance) for the runtime and the game executable, so Windows does not run the game on the integrated GPU. A preference already set in Graphics Settings is left alone.
 - Shader preparation reports progress during discovery and skips unrelated files on the second pass ([Altroo, #690](https://github.com/skuza-oss/vodka/pull/690)). Existing shader and pipeline caches remain valid.
