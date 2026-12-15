@@ -93,7 +93,7 @@ pub fn detect() -> Hardware {
 #[cfg(windows)]
 pub(crate) fn hybrid_graphics() -> bool {
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
     unsafe {
         CreateDXGIFactory1::<IDXGIFactory1>()

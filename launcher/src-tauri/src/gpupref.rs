@@ -78,8 +78,8 @@ pub(crate) fn ensure_high_performance(exes: &[&std::path::Path]) -> Vec<String> 
         let opened = RegCreateKeyExW(
             HKEY_CURRENT_USER,
             SUBKEY,
-            0,
-            None::<PCWSTR>,
+            None,
+            PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
             KEY_QUERY_VALUE | KEY_SET_VALUE,
             None,
@@ -124,14 +124,16 @@ pub(crate) fn ensure_high_performance(exes: &[&std::path::Path]) -> Vec<String> 
                     "GPU preference: Windows has '{value}' for {path}; leaving it as set in Graphics Settings"
                 )),
                 Action::Set => {
-                    let value = wide(HIGH_PERFORMANCE);
+                    let value: Vec<u8> = wide(HIGH_PERFORMANCE)
+                        .iter()
+                        .flat_map(|unit| unit.to_le_bytes())
+                        .collect();
                     let written = RegSetValueExW(
                         key,
                         PCWSTR(name.as_ptr()),
                         None,
                         REG_SZ,
-                        Some(value.as_ptr().cast()),
-                        (value.len() * 2) as u32,
+                        Some(&value),
                     );
                     if written == ERROR_SUCCESS {
                         notes.push(format!(
