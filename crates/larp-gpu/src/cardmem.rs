@@ -252,6 +252,10 @@ static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
 /// | 2     | 1               | 1      | 0             |
 /// | 3     | 2               | 1      | 1             |
 /// | 4     | 2               | 2      | 2             |
+///
+/// With the card past its budget ([`CARD_OVER_BUDGET`]), level 4 takes one
+/// level more from the far bands: what is near the camera keeps its detail,
+/// and the driver is not left to evict or spill for the card's own memory.
 /// (LarpCity PR #5691.)
 pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
     let far = band <= 1;
@@ -260,9 +264,14 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
         1 => u32::from(far),
         2 => u32::from(band <= 2),
         3 => 1 + u32::from(far),
-        _ => MOST_TEXTURE_DROP,
+        _ => MOST_TEXTURE_DROP + u32::from(far && CARD_OVER_BUDGET.load(Relaxed)),
     }
 }
+
+/// Whether the card's use is past its budget: the pressure's regime where
+/// level 4 thins the far bands one level deeper ([`adaptive_drop`]), set
+/// and cleared by the frame (`pressure_tick`).
+static CARD_OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The streaming pressure: how far the streamed textures are thinned below
 /// the title's choice, by distance ([`adaptive_drop`]), so the title's
@@ -401,6 +410,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     *seen = refused_total;
     let (card_over, card_over_budget) =
         figures().map_or((false, false), |f| (f.used > f.target(), f.used > f.budget));
+    CARD_OVER_BUDGET.store(card_over_budget, Relaxed);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
@@ -811,6 +821,7 @@ mod tests {
 
     #[test]
     fn far_bands_are_thinned_first_and_the_nearest_last() {
+        CARD_OVER_BUDGET.store(false, Relaxed);
         for level in 0..=MOST_PRESSURE {
             for band in 0..3 {
                 assert!(adaptive_drop(level, band) >= adaptive_drop(level, band + 1), "level {level} band {band}");
@@ -861,6 +872,22 @@ mod tests {
         const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
         let mut q = Pressure::default();
         assert_eq!(run(&mut q, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn past_the_budget_the_top_level_thins_the_far_bands_deeper() {
+        const PAST_BUDGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, PAST_BUDGET, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        // At the top and past the budget, the far bands give up one level
+        // more; the near ones keep theirs.
+        CARD_OVER_BUDGET.store(true, Relaxed);
+        assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [3, 3, 2, 2]);
+        // The other levels are as they were.
+        assert_eq!((0..=3).map(|b| adaptive_drop(3, b)).collect::<Vec<_>>(), [2, 2, 1, 1]);
+        // Back inside the budget, the deep thinning goes away.
+        CARD_OVER_BUDGET.store(false, Relaxed);
+        assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
     }
 
     #[test]
