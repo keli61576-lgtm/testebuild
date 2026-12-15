@@ -286,14 +286,14 @@ pub(crate) fn asked_xess_multiplier() -> u32 {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x pedidos; a Intel limita o XeSS FG a {cap}x em GPUs nao Intel — 3x/4x pedem Intel Arc)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} gera {shown}x (escolhido ao iniciar){cap_note}; estas contagens valem numa partida sem ele.")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("O XeSS Frame Generation da Intel esta ligado (escolhido ao iniciar){cap_note}, esperando os quadros do upscaler; estas contagens valem numa partida sem ele."),
         };
     }
     let asked = asked();
@@ -302,24 +302,24 @@ pub fn status() -> String {
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
-        Err(why) => return format!("Not there: {why}."),
+        Err(why) => return format!("Nao esta aqui: {why}."),
     };
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
-        return "Needs the layer's upscaler (DLSS or FSR) on.".to_owned();
+        return "Precisa do upscaler da camada (DLSS ou FSR) ligado.".to_owned();
     }
     let count = asked.min(most);
     let mut said = if (running(), generated_each()) != (Some(generator), count) {
-        format!("{}: taken at the title's next present.", generator.name())
+        format!("{}: vale na proxima apresentacao do jogo.", generator.name())
     } else {
         match generator {
-            Generator::Dlss => format!("DLSS generates {count} to each frame ({}x); Streamline shows and paces them.", count + 1),
-            Generator::Fsr => format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version()),
+            Generator::Dlss => format!("O DLSS gera {count} por quadro ({}x); o Streamline mostra e comanda o ritmo.", count + 1),
+            Generator::Fsr => format!("O FSR gera {count} por quadro ({}x), por {}.", count + 1, fsr_version()),
         }
     };
     if asked > most {
-        said.push_str(&format!(" Its most is {}x.", most + 1));
+        said.push_str(&format!(" O maximo dele e {}x.", most + 1));
     }
     said
 }

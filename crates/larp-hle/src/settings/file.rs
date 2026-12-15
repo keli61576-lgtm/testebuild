@@ -119,12 +119,12 @@ pub(super) fn values(setting: &Setting) -> String {
             .all(|w| w[1].unwrap() == w[0].unwrap() + 1);
     if consecutive {
         return format!(
-            "default, {} to {}",
+            "padrao, {} a {}",
             setting.choices[0].text,
             setting.choices[setting.choices.len() - 1].text
         );
     }
-    let mut out = String::from("default");
+    let mut out = String::from("padrao");
     for c in setting.choices {
         out.push_str(", ");
         out.push_str(c.text);
@@ -135,9 +135,9 @@ pub(super) fn values(setting: &Setting) -> String {
 /// When a change takes effect, as the file's comments and the menu say it.
 pub(super) fn when(when: When) -> String {
     match when {
-        When::Now => "Takes effect at once.".into(),
-        When::Reset => "Takes effect at once: the title makes its renderer's resources again.".into(),
-        When::Start(why) => format!("Takes effect at the next start ({why})."),
+        When::Now => "Vale na hora.".into(),
+        When::Reset => "Vale na hora: o jogo refaz os recursos do renderer.".into(),
+        When::Start(why) => format!("Vale no proximo inicio ({why})."),
     }
 }
 
@@ -145,22 +145,22 @@ pub(super) fn when(when: When) -> String {
 /// default, which leaves the title's own values.
 pub(super) fn default_text() -> String {
     let mut out = String::from(
-        "; The compatibility layer's settings for this title: the title's graphics settings, which the
-; console build has no menu for, and the layer's own options.
+        "; As configuracoes da camada de compatibilidade para este jogo: as configuracoes graficas do jogo,
+; que a versao de console nao tem menu para, e as opcoes da propia camada.
 ;
-; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at
-; default this file changes nothing. The menu over the game (F10) shows the same options and writes
-; each change here at once, keeping these comments. An environment variable that sets the same thing
-; (each option's comment names it) wins over this file. Unknown keys and values not listed are
-; reported in the log and ignored.
+; `default` deixa o valor do proprio jogo (o da camada, para uma opcao da camada): com toda chave em
+; default este arquivo nao muda nada. O menu sobre o jogo (F10) mostra as mesmas opcoes e grava
+; cada mudanca aqui na hora, mantendo estes comentarios. Uma variavel de ambiente que define a mesma
+; coisa (o comentario de cada opcao a nomeia) vale mais que este arquivo. Chaves desconhecidas e
+; valores fora da lista sao avisados no log e ignorados.
 ",
     );
     for page in [Page::Picture, Page::Untested] {
         out.push('\n');
         match page {
-            Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Picture => out.push_str("; Configuracoes cujo efeito foi lido no codigo do jogo.\n"),
             Page::Untested => out.push_str(
-                "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
+                "; Experimental: configuracoes que o jogo le e cujo efeito neste PC nao e conhecido. Niveis de qualidade:\n\
                  ; low, medium, high, ultra.\n",
             ),
         }
@@ -168,9 +168,9 @@ pub(super) fn default_text() -> String {
         for s in SETTINGS.iter().filter(|s| s.page == page && !s.at_launch() && !s.ini_only()) {
             out.push('\n');
             out.push_str(&format!("; {}. {}\n", s.label, s.about));
-            let mut tail = format!("Values: {}. {}", values(s), when(s.when));
+            let mut tail = format!("Valores: {}. {}", values(s), when(s.when));
             if let Some(var) = s.env {
-                tail.push_str(&format!(" {var} wins over it."));
+                tail.push_str(&format!(" {var} vale mais que isso."));
             }
             out.push_str(&format!("; {tail}\n"));
             out.push_str(&format!("{} = default\n", s.key));

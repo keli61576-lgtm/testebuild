@@ -16090,9 +16090,9 @@ pub fn display_mode_status() -> String {
         return String::new();
     }
     if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-        "now: borderless fullscreen".to_owned()
+        "agora: tela cheia sem borda".to_owned()
     } else {
-        "now: windowed".to_owned()
+        "agora: em janela".to_owned()
     }
 }
 

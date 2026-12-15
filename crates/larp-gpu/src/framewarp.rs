@@ -192,16 +192,16 @@ pub fn status() -> String {
         return String::new();
     }
     if ACTIVE_BACKEND.load(Ordering::Relaxed) == 0 && latewarp_dll_path().is_none() {
-        return "nvngx_latewarp.dll not found (place in dlss/ or streamline/)".to_owned();
+        return "nvngx_latewarp.dll nao achado (coloque em dlss/ ou streamline/)".to_owned();
     }
     if !TRUSTED_NOW.load(Ordering::Relaxed) {
-        return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
+        return "NVIDIA Reflex 2 (calibrando a camera...)".to_owned();
     }
     let gpu_us = LAST_GPU_US.load(Ordering::Relaxed);
     let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
     let deg = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
     if gpu_us > 0 {
-        format!("NVIDIA Reflex 2 (NGX) | {gpu_us} us GPU | input age {age:.1} ms | {deg:.2} deg")
+        format!("NVIDIA Reflex 2 (NGX) | {gpu_us} us de GPU | atraso da entrada {age:.1} ms | {deg:.2} graus")
     } else {
         "NVIDIA Reflex 2 (NGX)".to_owned()
     }
