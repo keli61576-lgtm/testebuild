@@ -1,20 +1,33 @@
-# Apex Launcher
+# Apex Launcher — Otimizações
 
-**Apex Launcher** (`apex-launcher.exe` + `apex-core.exe`) is a standalone Windows x64 compatibility launcher and configurator designed with a clean, minimalist dark interface and zero clutter.
+**Apex Launcher** (`apex-launcher.exe` + `apex-core.exe`) é um launcher de compatibilidade standalone para Windows x64. Este repositório não contém arquivos do jogo: forneça sua própria cópia do executável e use a aba **Runtimes** para baixar runtimes externos verificados.
 
-**This repository and its release archives contain no game files, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of `game_scarlett_master.exe` and use the built-in **Runtimes** tab to download verified external runtimes.
+## Detecção de hardware e otimização automática
 
-## Features
+A aba **Desempenho** identifica o seu PC automaticamente e otimiza com um clique:
 
-- **Organized Multi-Tab Interface (Zero Emojis):**
-  - **Inicio:** Folder/executable selection, hardware detection, runtime summary, and 1-click Play / Prepare Shaders.
-  - **Video e Tela:** Resolution (including sub-720p `1024x576` and `960x540`), Window Mode, V-Sync (`sync_interval` + DXGI Swapchain V-Sync / Allow Tearing), HDR10, FPS caps, DLSS / DLAA (Native) / FSR / XeSS / Game Upscaler, TAA, Map MSAA, Sharpening (RCAS/CAS), DLSS Ray Reconstruction, Frame Generation (2x/3x/4x), NVIDIA Reflex & Frame Warp.
-  - **Graficos e Mundo:** Complete engine graphics settings grouped into Textures & Materials, Water & Fluids, Terrain/Foliage & Draw Distances, Shadows/Lighting/Ray Tracing, Post-Processing/Effects, Population/Traffic, and Advanced options.
-  - **Desempenho:** One-click VRAM presets (`4 GB VRAM`, `Balanced`, `Quality`, `Reset`), Stream Budget, Card Budget, Kept Mips Cache, Subrender Workers, and hardware queue toggles.
-  - **Controles:** Full interactive keyboard/mouse remapping (`bindings.ini`) using Modern PC MiniXS-style defaults and sub-10 FPS low-latency mouse look (`STALE_US = 1_000_000`).
-  - **Runtimes:** Integrated SHA-256-verified downloader and local importer for Direct3D 12 Agility SDK, SDL3, NVIDIA DLSS, Streamline, AMD FSR, and Intel XeSS.
-  - **Console:** Real-time runtime and shader log streaming with filters.
+- **Detecção automática por PC:** placa de vídeo e VRAM (DXGI, adaptador de alto desempenho), nome do processador (registro do Windows), memória RAM (`GlobalMemoryStatusEx`), núcleos lógicos e versão do Windows.
+- **"Seu PC":** painel com o hardware detectado (GPU, VRAM, CPU, RAM e sistema).
+- **"Otimizar para seu PC":** calcula **todas** as configurações do motor a partir do hardware detectado — nada vem de perfil fixo.
+- **"Restaurar Padrão Limpo":** volta todas as configurações gráficas ao estado original do motor.
 
-## License & Attributions
+## Notebooks com placa híbrida (RTX + integrada)
 
-Licensed under GNU General Public License v3.0 or later ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for upstream open-source attributions (`skuza-oss/vodka` and `Androtim/MiniXS`).
+No **Jogar** e no **Preparar Shaders**, o launcher grava a preferência de GPU do Windows (`GpuPreference=2;`, alto desempenho) para o executável do runtime e do jogo em `HKCU\SOFTWARE\Microsoft\DirectX\UserGpuPreferences`, garantindo que o jogo rode na RTX e não na integrada. Só escreve quando há mais de um adaptador (notebooks híbridos) e nunca sobrescreve uma preferência que você já definiu nas Configurações Gráficas do Windows.
+
+## Caminhos rápidos do motor (ligados por padrão)
+
+Três rotas de desempenho do motor, neutras em qualidade visual, agora vêm ativas de fábrica:
+
+| Caminho | O que faz | Ganho |
+|---|---|---|
+| `LARP_OPT_RELEASE_HELD` | Passes de fila que não esperam por outro não ficam mais presos em lock | **+4,1 FPS mediano** (+6,5 em cenas de 500–2000 draws; benchmark A/B em Ryzen 5 7600 + RTX 3070) |
+| `LARP_HEAP_DIRECT` | Dados do heap gráfico escritos direto na VRAM mapeada pela CPU (GPU upload heap), sem cópia pela fila e sem espera | Corta as esperas de submissão |
+| `LARP_OBJECT_DIRECT` | Cópias de objetos (buffers) gravadas in place no fechamento da trava, substituindo uploads na fila de cópia | Menos uploads na fila |
+
+- Requisito do caminho direto: Windows 11 24H2+ com large BAR; sem suporte, o motor **volta sozinho** ao caminho antigo.
+- Kill-switches individuais preservados: `LARP_OPT_RELEASE_HELD=0`, `LARP_HEAP_DIRECT=0` ou `LARP_OBJECT_DIRECT=0`.
+
+## Licença
+
+GPL-3.0 ou superior ([LICENSE](LICENSE)). Atribuições de código aberto em [NOTICE](NOTICE) (`skuza-oss/vodka` e `Androtim/MiniXS`).
