@@ -269,6 +269,9 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether the adapter reports a Unified Memory Architecture (APU/iGPU).
+    /// `None` if both architecture queries failed.
+    uma: Option<bool>,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -1824,6 +1827,21 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        let uma = {
+            let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+            if device
+                .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch1).cast(), size_of_val(&arch1) as u32)
+                .is_ok()
+            {
+                Some(arch1.UMA.as_bool())
+            } else {
+                let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+                device
+                    .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+                    .is_ok()
+                    .then(|| arch.UMA.as_bool())
+            }
+        };
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -1886,6 +1904,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
+            uma,
         })
     }
 }
@@ -15368,6 +15387,11 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
+    /// Whether the host adapter reports a Unified Memory Architecture (APU/iGPU).
+    pub(crate) fn uma_classification(&self) -> Option<bool> {
+        self.uma
+    }
+
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does

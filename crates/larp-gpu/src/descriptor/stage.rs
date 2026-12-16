@@ -2084,7 +2084,19 @@ struct Mine {
     heap_told: u64,
 }
 
-static MINES: Mutex<Vec<Arc<Mutex<Mine>>>> = Mutex::new(Vec::new());
+static MINES: Mutex<Vec<Weak<Mutex<Mine>>>> = Mutex::new(Vec::new());
+
+impl Drop for Mine {
+    fn drop(&mut self) {
+        // Only unused slots return immediately. The set's
+        // own Drop retires its views after this free-list guard is gone.
+        if !self.slots.is_empty()
+            && let Some(heap) = heap()
+        {
+            heap.free.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.slots);
+        }
+    }
+}
 
 thread_local! {
     static MINE: Arc<Mutex<Mine>> = {
@@ -2097,9 +2109,22 @@ thread_local! {
             heap: Vec::new(),
             heap_told: u64::MAX,
         }));
-        MINES.lock().unwrap_or_else(|e| e.into_inner()).push(mine.clone());
+        MINES.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&mine));
         mine
     };
+}
+
+fn sweep_mines(registry: &mut Vec<Weak<Mutex<Mine>>>) -> Vec<Arc<Mutex<Mine>>> {
+    let mut live = Vec::with_capacity(registry.len());
+    registry.retain(|entry| {
+        if let Some(mine) = entry.upgrade() {
+            live.push(mine);
+            true
+        } else {
+            false
+        }
+    });
+    live
 }
 
 /// `f` with the calling thread's own locked (by that thread, and by the
@@ -2408,7 +2433,12 @@ pub(crate) fn sweep() {
     }
     retire_all(ended);
     // Threads that make views of per-frame memory no more: their sets end.
-    let mines: Vec<Arc<Mutex<Mine>>> = MINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // Release the registry before locking a mine or dropping its last strong
+    // reference: a worker can exit while the sweep holds that reference.
+    let mines = {
+        let mut registry = MINES.lock().unwrap_or_else(|e| e.into_inner());
+        sweep_mines(&mut registry)
+    };
     for mine in mines {
         let Ok(mut mine) = mine.try_lock() else { continue };
         if frame >= mine.framed_in + 4 * SWEEP_FRAMES {
@@ -3026,5 +3056,28 @@ mod tests {
             dt_new_hit.as_secs_f64() * 1e6 / iters as f64,
             dt_old_hit.as_secs_f64() / dt_new_hit.as_secs_f64(),
         );
+    }
+
+    #[test]
+    fn sweep_mines_prunes_exited_threads_and_keeps_live_entries() {
+        let make_mine = || {
+            Arc::new(Mutex::new(Mine {
+                slots: Vec::new(),
+                set: FrameSet::new(),
+                framed_in: 0,
+                fallback: Map::default(),
+                made: 0,
+                heap: Vec::new(),
+                heap_told: u64::MAX,
+            }))
+        };
+        let live = make_mine();
+        let dead = make_mine();
+        let mut registry = vec![Arc::downgrade(&live), Arc::downgrade(&dead)];
+        drop(dead);
+        let kept = sweep_mines(&mut registry);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(kept.len(), 1);
+        assert!(Arc::ptr_eq(&kept[0], &live));
     }
 }

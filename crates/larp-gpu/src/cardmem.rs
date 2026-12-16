@@ -136,6 +136,60 @@ impl Figures {
     }
 }
 
+/// One DXGI sample: keep the local budget separate from the shared segment,
+/// which can include ordinary uploads as well as evictions (ported from larpcity/larp #6911).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Snapshot {
+    pub(crate) local: Figures,
+    pub(crate) non_local_budget: u64,
+    pub(crate) non_local_used: u64,
+    non_local_tight: bool,
+}
+
+/// Treat the last 5% of the shared budget on discrete GPUs as headroom for required uploads.
+const NON_LOCAL_MARGIN_DIVISOR: u64 = 20;
+
+impl Snapshot {
+    fn from_video_memory(
+        [system, used, non_local_budget, non_local_used]: [u64; 4],
+        asked: u64,
+        uma: Option<bool>,
+    ) -> Self {
+        Self {
+            local: Figures {
+                budget: if asked == 0 { system } else { system.min(asked) },
+                system,
+                used,
+            },
+            non_local_budget,
+            non_local_used,
+            // UMA may report the same RAM in both segments. Only a known
+            // discrete adapter supplies a separate shared-memory pressure signal.
+            non_local_tight: uma == Some(false)
+                && non_local_budget != 0
+                && non_local_used >= non_local_budget - non_local_budget / NON_LOCAL_MARGIN_DIVISOR,
+        }
+    }
+
+    fn spill_cap(self, used: u64) -> Option<u64> {
+        let threshold = self.local.budget - self.local.budget / 4;
+        (self.non_local_tight && self.local.budget != 0 && used >= threshold).then_some(threshold)
+    }
+
+    fn spill_pressure(self) -> bool {
+        self.spill_cap(self.local.used).is_some()
+    }
+
+    pub(crate) fn under_pressure(self) -> bool {
+        self.local.used > self.local.target() || self.spill_pressure()
+    }
+
+    fn placement_cap(self, used_before_request: u64, upscaler: bool) -> u64 {
+        let cap = placement_cap(self.local.budget, upscaler);
+        self.spill_cap(used_before_request).map_or(cap, |spill| cap.min(spill))
+    }
+}
+
 /// The least margin between the budget and the target. (A sixteenth of the
 /// budget, at least 256 MB, held a 6 GB card at 4.7-4.8 GB of a budget of
 /// 5226 MB that never moved, with streamed textures thinned for want of
@@ -154,7 +208,7 @@ const HELD: Duration = Duration::from_millis(50);
 struct Look {
     frame: u64,
     at: Option<Instant>,
-    figures: Option<Figures>,
+    figures: Option<Snapshot>,
     heaps: u64,
     placed: u64,
 }
@@ -164,10 +218,15 @@ static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look_snapshot() -> (Option<Snapshot>, u64) {
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut l);
     (l.figures, l.heaps)
+}
+
+fn look() -> (Option<Figures>, u64) {
+    let (snap, heaps) = look_snapshot();
+    (snap.map(|s| s.local), heaps)
 }
 
 fn refresh_look(l: &mut Look) {
@@ -176,16 +235,14 @@ fn refresh_look(l: &mut Look) {
         return;
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
+    l.figures = crate::host::host().map(|h| (h, h.video_memory())).and_then(|(h, v)| {
+        v.map(|nums| Snapshot::from_video_memory(nums, asked, h.uma_classification()))
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
+    if l.figures.is_some_and(|s| s.local.used > s.local.target()) {
         add(LOOKS_OVER, 1);
     }
 }
@@ -443,7 +500,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
     let (card_over, card_over_budget) =
-        figures().map_or((false, false), |f| (f.used > f.target(), f.used > f.budget));
+        look_snapshot().0.map_or((false, false), |s| (s.under_pressure(), s.local.used > s.local.budget));
     CARD_OVER_BUDGET.store(card_over_budget, Relaxed);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
@@ -628,16 +685,17 @@ pub(crate) fn may_place(bytes: u64) -> bool {
     }
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look);
-    let Some(f) = look.figures else { return true };
-    if bytes > placement_room_since(f, look.placed, upscaler_on()) {
+    let Some(s) = look.figures else { return true };
+    if bytes > placement_room_since(s, look.placed, upscaler_on()) {
         return false;
     }
     look.placed += bytes;
     true
 }
 
-fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
-    placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed))
+fn placement_room_since(s: Snapshot, placed: u64, upscaler: bool) -> u64 {
+    let used_before = s.local.used.saturating_add(placed);
+    s.placement_cap(used_before, upscaler).saturating_sub(used_before)
 }
 
 /// What the copies leave on a card under [`SHARE_UNDER`] for Ray
@@ -680,7 +738,7 @@ fn placement_room() -> u64 {
     }
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look);
-    look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()))
+    look.figures.map_or(0, |s| placement_room_since(s, look.placed, upscaler_on()))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -816,13 +874,28 @@ mod tests {
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
         assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
         assert_eq!(plain - upscaled, UPSCALER_ROOM);
-        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
-        assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
-        assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
+        let s = Snapshot::from_video_memory([EIGHT_GB_BUDGET, 4 * GIB, 0, 0], 0, Some(false));
+        assert_eq!(placement_room_since(s, 0, true), upscaled - 4 * GIB);
+        assert_eq!(placement_room_since(s, 0, false), plain - 4 * GIB);
         // A placement that fits under four fifths but eats the upscaler's room is refused.
-        let f = Figures { used: upscaled, ..f };
-        assert_eq!(placement_room_since(f, 0, true), 0);
-        assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+        let s = Snapshot::from_video_memory([EIGHT_GB_BUDGET, upscaled, 0, 0], 0, Some(false));
+        assert_eq!(placement_room_since(s, 0, true), 0);
+        assert!(placement_room_since(s, 0, false) >= UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn discrete_shared_memory_pressure_triggers_at_75_percent_local_and_ignores_uma() {
+        let budget = 4 * GIB;
+        let shared_budget = 8 * GIB;
+        let tight_shared = shared_budget - shared_budget / 20;
+        let s_discrete_below = Snapshot::from_video_memory([budget, 3 * GIB - 1, shared_budget, tight_shared], 0, Some(false));
+        assert!(!s_discrete_below.under_pressure());
+        let s_discrete_at = Snapshot::from_video_memory([budget, 3 * GIB, shared_budget, tight_shared], 0, Some(false));
+        assert!(s_discrete_at.under_pressure());
+        let s_uma = Snapshot::from_video_memory([budget, 3 * GIB, shared_budget, tight_shared], 0, Some(true));
+        assert!(!s_uma.under_pressure());
+        let s_unknown = Snapshot::from_video_memory([budget, 3 * GIB, shared_budget, tight_shared], 0, None);
+        assert!(!s_unknown.under_pressure());
     }
 
     #[test]
