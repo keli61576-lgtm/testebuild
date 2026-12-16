@@ -907,7 +907,7 @@ export function optimizeForHardware(hw: {
   const launchPatch: Partial<Config['launch']> = {
     console: tier === 2 ? 'series-x' : 'series-s',
     resolution: resolutions[tier],
-    rt: tier === 2 ? 'hardware' : 'off',
+    rt: 'hardware',
     vsync: false,
     allowTearing: true,
     dlssPreset: 'E',
@@ -927,7 +927,7 @@ export function optimizeForHardware(hw: {
     id: 'optimize',
     title: 'Otimizado para seu PC',
     subtitle: `${hw.gpu ?? 'GPU nao detectada'} · ${Math.max(1, Math.round(vramMb / 1024))} GB VRAM · ${ramGb} GB RAM · ${cores} nucleos`,
-    details: `Tudo calculado pelo hardware detectado, priorizando desempenho: ${resolutions[tier]} + DLSS ${tier === 0 ? 'Equilibrado' : 'Qualidade'}, Series ${tier === 2 ? 'X' : 'S'}, Ray Tracing ${tier === 2 ? 'por hardware' : 'desligado'}, V-Sync/MSAA/motion blur desligados e ${workers} workers de streaming.`,
+    details: `Tudo calculado pelo hardware detectado, priorizando desempenho: ${resolutions[tier]} + DLSS ${tier === 0 ? 'Equilibrado' : 'Qualidade'}, Series ${tier === 2 ? 'X' : 'S'}, Ray Tracing por hardware${tier === 2 ? '' : ' (no minimo)'}, V-Sync/MSAA/motion blur desligados e ${workers} workers de streaming.`,
     launchPatch,
     settingsPatch,
   }

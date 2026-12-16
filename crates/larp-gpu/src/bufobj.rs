@@ -66,13 +66,16 @@ pub(crate) mod seen;
 pub(crate) mod rings;
 
 /// `LARP_OBJECT_DIRECT` (default on; `=0`/`off` queues the uploads as before;
+/// overridden by `LARP_PLACEABLE_ON_PC=1` so `Pool::Copies` stays in PC RAM;
 /// LarpCity #5707): an
 /// object's copy in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`),
 /// written in place at a write lock's close where safe
 /// (`crate::shadow::objdirect`). Read once.
 pub(crate) fn direct_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::enabled_by_default("LARP_OBJECT_DIRECT"))
+    *ON.get_or_init(|| {
+        !crate::cardmem::placeable_on_pc() && crate::enabled_by_default("LARP_OBJECT_DIRECT")
+    })
 }
 
 /// The heap an object of the class lies in.

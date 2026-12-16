@@ -119,12 +119,12 @@ pub(super) fn values(setting: &Setting) -> String {
             .all(|w| w[1].unwrap() == w[0].unwrap() + 1);
     if consecutive {
         return format!(
-            "padrao, {} a {}",
+            "default, {} a {}",
             setting.choices[0].text,
             setting.choices[setting.choices.len() - 1].text
         );
     }
-    let mut out = String::from("padrao");
+    let mut out = String::from("default");
     for c in setting.choices {
         out.push_str(", ");
         out.push_str(c.text);
