@@ -385,7 +385,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(path.to_owned())
 }
 
-fn is_in_source_tree(path: &Path) -> bool {
+pub(crate) fn is_in_source_tree(path: &Path) -> bool {
     path.ancestors().any(|dir| dir.join(".larp-root").is_file())
 }
 

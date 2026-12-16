@@ -324,24 +324,147 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 #[used]
 static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
+const LOCAL_DATA_FOLDER: &str = "apexlauncher";
+const LEGACY_APPDATA_DIRS: &[&str] = &["com.kevin.apexlauncher"];
+
+fn dir_is_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn choose_base(exe_dir: Option<&Path>, fallback_app_dir: PathBuf) -> PathBuf {
+    if let Some(dir) = exe_dir {
+        if dir.join("launcher-config.json").is_file() {
+            return dir.to_path_buf();
+        }
+        if !config::is_in_source_tree(dir) {
+            let local_data = dir.join(LOCAL_DATA_FOLDER);
+            if dir_is_writable(&local_data) {
+                return local_data;
+            }
+        }
+    }
+    fallback_app_dir
+}
+
+fn copy_path_all(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            copy_path_all(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src, dst)?;
+    Ok(())
+}
+
+fn move_entry(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_path_all(src, dst)?;
+    if src.is_dir() {
+        fs::remove_dir_all(src)?;
+    } else {
+        fs::remove_file(src)?;
+    }
+    Ok(())
+}
+
+fn rewrite_legacy_config_paths(base: &Path, legacy: &Path) {
+    let Ok(mut cfg) = Config::load(base) else {
+        return;
+    };
+    let mut changed = false;
+    if cfg.paths.data_dir.starts_with(legacy) {
+        cfg.paths.data_dir = base.join("data");
+        changed = true;
+    }
+    if cfg.paths.cache_dir.starts_with(legacy) {
+        cfg.paths.cache_dir = base.join("cache");
+        changed = true;
+    }
+    if changed {
+        let _ = cfg.save(base);
+    }
+}
+
+fn migrate_legacy_dir(base: &Path, legacy: &Path) {
+    const ITEMS: &[&str] = &["launcher-config.json", "data", "cache", "logs"];
+    if base == legacy || !legacy.is_dir() {
+        return;
+    }
+    if base.join("launcher-config.json").exists() || base.join("data").exists() {
+        rewrite_legacy_config_paths(base, legacy);
+        return;
+    }
+    if !ITEMS.iter().any(|name| legacy.join(name).exists()) {
+        return;
+    }
+    if fs::create_dir_all(base).is_err() {
+        return;
+    }
+    let mut all_ok = true;
+    for name in ITEMS {
+        let src = legacy.join(name);
+        let dst = base.join(name);
+        if src.exists() && !dst.exists() && move_entry(&src, &dst).is_err() {
+            all_ok = false;
+        }
+    }
+    rewrite_legacy_config_paths(base, legacy);
+    if all_ok {
+        let only_webview = fs::read_dir(legacy).ok().is_some_and(|entries| {
+            entries.flatten().all(|entry| entry.file_name() == "webview")
+        });
+        if only_webview {
+            let _ = fs::remove_dir_all(legacy.join("webview"));
+        }
+        let _ = fs::remove_dir(legacy);
+    }
+}
+
+fn legacy_appdata_candidates(fallback_app_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        for dir in LEGACY_APPDATA_DIRS {
+            out.push(appdata.join(dir));
+        }
+    }
+    if !out.iter().any(|p| p == fallback_app_dir) {
+        out.push(fallback_app_dir.to_path_buf());
+    }
+    out
+}
+
 fn main() {
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             updater::cleanup_old_launcher();
-            let user_data = Path::new("F:/UserData");
-            let portable = std::env::current_exe()
+            let exe_dir = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
-            let base = if let Some(dir) = portable {
-                dir
-            } else if user_data.is_dir() {
-                user_data.join("larp-launcher")
-            } else {
-                app.path().app_config_dir()?
-            };
+                .and_then(|exe| exe.parent().map(Path::to_owned));
+            let fallback_app_dir = app.path().app_config_dir()?;
+            let base = choose_base(exe_dir.as_deref(), fallback_app_dir.clone());
+            for legacy in legacy_appdata_candidates(&fallback_app_dir) {
+                migrate_legacy_dir(&base, &legacy);
+            }
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
             app.manage(Launcher {
@@ -387,4 +510,73 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choose_base_uses_subfolder_next_to_launcher_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let chosen = choose_base(Some(dir.path()), fallback.path().to_path_buf());
+        assert_eq!(chosen, dir.path().join(LOCAL_DATA_FOLDER));
+        assert!(chosen.is_dir());
+    }
+
+    #[test]
+    fn choose_base_preserves_legacy_root_portable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("launcher-config.json"), b"{}").unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        assert_eq!(
+            choose_base(Some(dir.path()), fallback.path().to_path_buf()),
+            dir.path()
+        );
+    }
+
+    #[test]
+    fn choose_base_falls_back_inside_source_tree() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(".larp-root"), b"").unwrap();
+        let nested = root.path().join("target").join("release");
+        fs::create_dir_all(&nested).unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        assert_eq!(
+            choose_base(Some(&nested), fallback.path().to_path_buf()),
+            fallback.path()
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_dir_moves_data_and_updates_paths() {
+        let legacy_root = tempfile::tempdir().unwrap();
+        let legacy = legacy_root.path().join("com.kevin.apexlauncher");
+        fs::create_dir_all(legacy.join("data").join("7952987A")).unwrap();
+        fs::create_dir_all(legacy.join("cache")).unwrap();
+        fs::create_dir_all(legacy.join("logs")).unwrap();
+        fs::create_dir_all(legacy.join("webview")).unwrap();
+        fs::write(legacy.join("data").join("7952987A").join("settings.ini"), b"vsync = off\n").unwrap();
+        fs::write(legacy.join("cache").join("test.bin"), b"abc").unwrap();
+        fs::write(legacy.join("logs").join("launcher.log"), b"ok").unwrap();
+        fs::write(legacy.join("webview").join("lockfile"), b"x").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.data_dir = legacy.join("data");
+        cfg.paths.cache_dir = legacy.join("cache");
+        cfg.save(&legacy).unwrap();
+
+        let base_root = tempfile::tempdir().unwrap();
+        let base = base_root.path().join(LOCAL_DATA_FOLDER);
+        migrate_legacy_dir(&base, &legacy);
+
+        assert!(base.join("data").join("7952987A").join("settings.ini").is_file());
+        assert!(base.join("cache").join("test.bin").is_file());
+        assert!(base.join("logs").join("launcher.log").is_file());
+        let migrated = Config::load(&base).unwrap();
+        assert_eq!(migrated.paths.data_dir, base.join("data"));
+        assert_eq!(migrated.paths.cache_dir, base.join("cache"));
+        assert!(!legacy.exists());
+    }
 }
