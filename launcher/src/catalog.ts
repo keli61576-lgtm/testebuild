@@ -901,7 +901,7 @@ export function optimizeForHardware(hw: {
     particle_quality: tier === 0 ? 'low' : 'default',
     decal_quality: tier === 0 ? 'low' : 'default',
     lens_flares_screen_res_div_exponent: '2',
-    global_illumination_quality: 'default',
+    global_illumination_quality: tier === 0 ? 'low' : 'default',
     lighting_quality: 'default',
   }
   const launchPatch: Partial<Config['launch']> = {
@@ -965,3 +965,85 @@ export const PERFORMANCE_PRESETS: PresetDefinition[] = [
     settingsPatch: {},
   },
 ]
+
+export type RtQualityId = 'low' | 'medium' | 'default' | 'high'
+
+export interface RtQualityLevel {
+  value: RtQualityId
+  label: string
+  patch: Values
+}
+
+const RT_QUALITY_KEYS = [
+  'bvh_quality',
+  'rt_directional_shadows',
+  'rt_local_shadows',
+  'rt_dynamic_shadows',
+  'rt_lod_light_shadows',
+  'global_illumination_quality',
+  'reflection_quality',
+  'ssro_sample_count',
+] as const
+
+export const RT_QUALITY_LEVELS: RtQualityLevel[] = [
+  {
+    value: 'low',
+    label: 'Minimo (Mais FPS)',
+    patch: {
+      bvh_quality: 'low',
+      rt_directional_shadows: 'low',
+      rt_local_shadows: 'low',
+      rt_dynamic_shadows: 'off',
+      rt_lod_light_shadows: 'off',
+      global_illumination_quality: 'low',
+      reflection_quality: 'low',
+      ssro_sample_count: '1',
+    },
+  },
+  {
+    value: 'medium',
+    label: 'Medio (Equilibrado)',
+    patch: {
+      bvh_quality: 'medium',
+      rt_directional_shadows: 'medium',
+      rt_local_shadows: 'medium',
+      rt_dynamic_shadows: 'off',
+      rt_lod_light_shadows: 'off',
+      global_illumination_quality: 'medium',
+      reflection_quality: 'medium',
+      ssro_sample_count: '2',
+    },
+  },
+  {
+    value: 'default',
+    label: 'Padrao do Console',
+    patch: Object.fromEntries(RT_QUALITY_KEYS.map((key) => [key, 'default'])),
+  },
+  {
+    value: 'high',
+    label: 'Alto (Qualidade)',
+    patch: {
+      bvh_quality: 'high',
+      rt_directional_shadows: 'high',
+      rt_local_shadows: 'high',
+      rt_dynamic_shadows: 'on',
+      rt_lod_light_shadows: 'on',
+      global_illumination_quality: 'high',
+      reflection_quality: 'high',
+      ssro_sample_count: '4',
+    },
+  },
+]
+
+export function detectRtQuality(values: Values): RtQualityId | 'custom' {
+  for (const level of RT_QUALITY_LEVELS) {
+    const matches = RT_QUALITY_KEYS.every((key) => (values[key] ?? 'default') === level.patch[key])
+    if (matches) return level.value
+  }
+  return 'custom'
+}
+
+export function rtQualityPatch(id: RtQualityId): Values {
+  const found = RT_QUALITY_LEVELS.find((level) => level.value === id)
+  return found ? { ...found.patch } : Object.fromEntries(RT_QUALITY_KEYS.map((key) => [key, 'default']))
+}

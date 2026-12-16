@@ -6,10 +6,14 @@ import { open } from '@tauri-apps/plugin-dialog'
 import {
   CONTROL_GROUPS,
   PERFORMANCE_PRESETS,
+  RT_QUALITY_LEVELS,
   SETTING_CATALOG,
   SETTING_SECTIONS,
+  detectRtQuality,
   formatChoiceLabel,
   optimizeForHardware,
+  rtQualityPatch,
+  type RtQualityId,
   type SettingTabTarget,
 } from './catalog'
 import './style.css'
@@ -145,17 +149,23 @@ function enqueueConfigSave(label: string): void {
   })
 }
 
-function queueSettingWrite(key: string, value: string): void {
-  if (value === 'default') {
-    delete settingsValues[key]
-  } else {
-    settingsValues[key] = value
+function queueSettingsBatch(changes: Values): void {
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === 'default') {
+      delete settingsValues[key]
+    } else {
+      settingsValues[key] = value
+    }
+    pendingSettings[key] = value
   }
-  pendingSettings[key] = value
   if (settingsFlushTimer !== null) window.clearTimeout(settingsFlushTimer)
   settingsFlushTimer = window.setTimeout(() => {
     void flushPendingSettings()
   }, 250)
+}
+
+function queueSettingWrite(key: string, value: string): void {
+  queueSettingsBatch({ [key]: value })
 }
 
 async function flushPendingSettings(): Promise<void> {
@@ -1169,6 +1179,28 @@ function renderPerformanceTab(): string {
         kindAttr: 'data-launch-field="rt"',
       }),
     },
+    (() => {
+      const curRtQuality = detectRtQuality(settingsValues)
+      const rtOptions = [
+        ...RT_QUALITY_LEVELS.map((l) => ({ value: l.value, label: l.label })),
+        ...(curRtQuality === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : []),
+      ]
+      const curRtLabel = rtOptions.find((o) => o.value === curRtQuality)?.label ?? 'Padrao do Console'
+      return {
+        id: 'launch:rtQuality',
+        title: 'Qualidade do Ray Tracing',
+        desc: 'Regula o peso do Ray Tracing (BVH, sombras RT, GI e reflexos no settings.ini) mantendo DXR 1.1 ativo para nao bugar interiores e cutscenes.',
+        matchText: 'qualidade ray tracing rt minimo medio alto bvh gi reflexos sombras',
+        resetField: 'rtQuality',
+        curLabel: curRtLabel,
+        controlHtml: renderCycleControl({
+          id: 'launch:rtQuality',
+          options: rtOptions,
+          currentValue: curRtQuality,
+          kindAttr: 'data-rt-quality="1"',
+        }),
+      }
+    })(),
     {
       id: 'launch:streamBudget',
       title: 'Orcamento de Streaming (Stream Budget MB)',
@@ -2274,6 +2306,11 @@ async function resetFocusedItem(): Promise<void> {
       case 'rt':
         config.launch.rt = defLaunch.rt
         break
+      case 'rtQuality':
+        queueSettingsBatch(rtQualityPatch('default'))
+        showToast(`"${item.title}" restaurado para o padrao.`)
+        render()
+        return
       case 'streamBudget':
         config.launch.streamBudget = defLaunch.streamBudget
         break
@@ -2589,6 +2626,18 @@ function wireHandlers(): void {
       const field = sel.dataset.launchField as 'console' | 'rt' | 'dlssVersion' | 'dlssPreset' | 'dlssInt8'
       config.launch[field] = sel.value
       enqueueConfigSave(field)
+      render()
+    }
+  })
+
+  document.querySelectorAll<HTMLSelectElement>('[data-rt-quality]').forEach((sel) => {
+    sel.onchange = () => {
+      const val = sel.value
+      if (val === 'custom') return
+      const id = val as RtQualityId
+      queueSettingsBatch(rtQualityPatch(id))
+      const label = RT_QUALITY_LEVELS.find((l) => l.value === id)?.label ?? val
+      showToast(`Qualidade do Ray Tracing: ${label}.`)
       render()
     }
   })
