@@ -310,9 +310,14 @@ function getDefinitionsForTab(tab: SettingTabTarget): { section: string; items: 
     bySection.set(section, list)
   }
 
-  return order
-    .map((section) => ({ section, items: bySection.get(section) ?? [] }))
-    .filter((g) => g.items.length > 0)
+  const groups = order.map((section) => ({ section, items: bySection.get(section) ?? [] }))
+  const videoSettings = groups.find((group) => group.section === 'Tela e Sincronizacao')
+  if (videoSettings) {
+    const priority = (def: Definition) =>
+      def.key === 'resolution' ? 0 : def.key === 'upscaler_mode' ? 1 : 2
+    videoSettings.items.sort((a, b) => priority(a) - priority(b))
+  }
+  return groups.filter((g) => g.items.length > 0)
 }
 
 function formatVram(bytes: number | null): string {
