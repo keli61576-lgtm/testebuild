@@ -189,7 +189,11 @@ fn cpu_percent() -> Option<(f32, f32, f32)> {
         while off + 0x100 <= buf.len() {
             let next_off = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
             let num_threads = u32::from_ne_bytes(buf[off + 4..off + 8].try_into().unwrap()) as usize;
-            let pid = usize::from_ne_bytes(buf[off + 0x68..off + 0x70].try_into().unwrap());
+            // SYSTEM_PROCESS_INFORMATION.UniqueProcessId follows ImageName
+            // and BasePriority at 0x50 on x64. 0x68 is Reserved3, so reading
+            // it as the PID leaves this process's thread list empty and the
+            // overlay reports a misleading 0% busiest thread.
+            let pid = usize::from_ne_bytes(buf[off + 0x50..off + 0x58].try_into().unwrap());
             if pid == me {
                 out.reserve(num_threads);
                 let threads_base = off + 0x100;
