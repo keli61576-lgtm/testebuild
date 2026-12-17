@@ -74,6 +74,12 @@ export const SETTING_CATALOG: Record<string, SettingMeta> = {
     label: 'Tecnologia de Upscaling',
     description: 'Escolhe entre NVIDIA DLSS, AMD FSR, Intel XeSS ou o upscaler proprio do jogo.',
   },
+  upscaler_mode: {
+    tab: 'video',
+    section: 'Upscaling, Anti-Aliasing e Frame Gen',
+    label: 'Modo de Upscaling / DLAA',
+    description: 'Nativo (DLAA) renderiza em 100% da resolucao com AA neural; Qualidade a Ultra Desempenho reduzem a resolucao interna.',
+  },
   taa: {
     tab: 'video',
     section: 'Upscaling, Anti-Aliasing e Frame Gen',
@@ -715,11 +721,11 @@ const CHOICE_TRANSLATIONS: Record<string, string> = {
   xess: 'Intel XeSS',
   title: 'Upscaler do Jogo',
   native: 'Nativo (DLAA / 100%)',
-  'ultra quality': 'Ultra Qualidade (77%)',
-  quality: 'Qualidade (67%)',
-  balanced: 'Equilibrado (58%)',
-  performance: 'Desempenho (50%)',
-  'ultra performance': 'Ultra Desempenho (33%)',
+  'ultra quality': 'Ultra Qualidade',
+  quality: 'Qualidade',
+  balanced: 'Equilibrado',
+  performance: 'Desempenho',
+  'ultra performance': 'Ultra Desempenho',
   rcas: 'AMD RCAS (Suave)',
   cas: 'AMD CAS (Contraste)',
   boost: 'Ligado + Boost',
@@ -836,6 +842,7 @@ export function optimizeForHardware(hw: {
   const resolutions = ['1280x720', '1920x1080', '2560x1440'] as const
   const settingsPatch: Values = {
     upscaler: 'dlss',
+    upscaler_mode: ['balanced', 'quality', 'quality'][tier],
     upscaler_sharpening: ['off', '0.3', '0.2'][tier],
     frame_generation: 'off',
     reflex: ['off', 'on', 'on'][tier],
@@ -958,3 +965,85 @@ export const PERFORMANCE_PRESETS: PresetDefinition[] = [
     settingsPatch: {},
   },
 ]
+
+export type RtQualityId = 'low' | 'medium' | 'default' | 'high'
+
+export interface RtQualityLevel {
+  value: RtQualityId
+  label: string
+  patch: Values
+}
+
+const RT_QUALITY_KEYS = [
+  'bvh_quality',
+  'rt_directional_shadows',
+  'rt_local_shadows',
+  'rt_dynamic_shadows',
+  'rt_lod_light_shadows',
+  'global_illumination_quality',
+  'reflection_quality',
+  'ssro_sample_count',
+] as const
+
+export const RT_QUALITY_LEVELS: RtQualityLevel[] = [
+  {
+    value: 'low',
+    label: 'Minimo (Mais FPS)',
+    patch: {
+      bvh_quality: 'low',
+      rt_directional_shadows: 'low',
+      rt_local_shadows: 'low',
+      rt_dynamic_shadows: 'off',
+      rt_lod_light_shadows: 'off',
+      global_illumination_quality: 'low',
+      reflection_quality: 'low',
+      ssro_sample_count: '1',
+    },
+  },
+  {
+    value: 'medium',
+    label: 'Medio (Equilibrado)',
+    patch: {
+      bvh_quality: 'medium',
+      rt_directional_shadows: 'medium',
+      rt_local_shadows: 'medium',
+      rt_dynamic_shadows: 'off',
+      rt_lod_light_shadows: 'off',
+      global_illumination_quality: 'medium',
+      reflection_quality: 'medium',
+      ssro_sample_count: '2',
+    },
+  },
+  {
+    value: 'default',
+    label: 'Padrao do Console',
+    patch: Object.fromEntries(RT_QUALITY_KEYS.map((key) => [key, 'default'])),
+  },
+  {
+    value: 'high',
+    label: 'Alto (Qualidade)',
+    patch: {
+      bvh_quality: 'high',
+      rt_directional_shadows: 'high',
+      rt_local_shadows: 'high',
+      rt_dynamic_shadows: 'on',
+      rt_lod_light_shadows: 'on',
+      global_illumination_quality: 'high',
+      reflection_quality: 'high',
+      ssro_sample_count: '4',
+    },
+  },
+]
+
+export function detectRtQuality(values: Values): RtQualityId | 'custom' {
+  for (const level of RT_QUALITY_LEVELS) {
+    const matches = RT_QUALITY_KEYS.every((key) => (values[key] ?? 'default') === level.patch[key])
+    if (matches) return level.value
+  }
+  return 'custom'
+}
+
+export function rtQualityPatch(id: RtQualityId): Values {
+  const found = RT_QUALITY_LEVELS.find((level) => level.value === id)
+  return found ? { ...found.patch } : Object.fromEntries(RT_QUALITY_KEYS.map((key) => [key, 'default']))
+}
