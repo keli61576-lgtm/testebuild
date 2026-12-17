@@ -6,14 +6,10 @@ import { open } from '@tauri-apps/plugin-dialog'
 import {
   CONTROL_GROUPS,
   PERFORMANCE_PRESETS,
-  RT_QUALITY_LEVELS,
   SETTING_CATALOG,
   SETTING_SECTIONS,
-  detectRtQuality,
   formatChoiceLabel,
   optimizeForHardware,
-  rtQualityPatch,
-  type RtQualityId,
   type SettingTabTarget,
 } from './catalog'
 import './style.css'
@@ -288,6 +284,7 @@ function getDefinitionsForTab(tab: SettingTabTarget): { section: string; items: 
   const query = settingSearch.trim().toLowerCase()
 
   for (const def of boot.definitions) {
+    if (def.key === 'upscaler_mode') continue
     const meta = SETTING_CATALOG[def.key]
     const targetTab: SettingTabTarget = meta?.tab ?? 'graphics'
     if (targetTab !== tab) continue
@@ -313,8 +310,7 @@ function getDefinitionsForTab(tab: SettingTabTarget): { section: string; items: 
   const groups = order.map((section) => ({ section, items: bySection.get(section) ?? [] }))
   const videoSettings = groups.find((group) => group.section === 'Tela e Sincronizacao')
   if (videoSettings) {
-    const priority = (def: Definition) =>
-      def.key === 'resolution' ? 0 : def.key === 'upscaler_mode' ? 1 : 2
+    const priority = (def: Definition) => (def.key === 'resolution' ? 0 : 1)
     videoSettings.items.sort((a, b) => priority(a) - priority(b))
   }
   return groups.filter((g) => g.items.length > 0)
@@ -1184,28 +1180,6 @@ function renderPerformanceTab(): string {
         kindAttr: 'data-launch-field="rt"',
       }),
     },
-    (() => {
-      const curRtQuality = detectRtQuality(settingsValues)
-      const rtOptions = [
-        ...RT_QUALITY_LEVELS.map((l) => ({ value: l.value, label: l.label })),
-        ...(curRtQuality === 'custom' ? [{ value: 'custom', label: 'Personalizado' }] : []),
-      ]
-      const curRtLabel = rtOptions.find((o) => o.value === curRtQuality)?.label ?? 'Padrao do Console'
-      return {
-        id: 'launch:rtQuality',
-        title: 'Qualidade do Ray Tracing',
-        desc: 'Regula o peso do Ray Tracing (BVH, sombras RT, GI e reflexos no settings.ini) mantendo DXR 1.1 ativo para nao bugar interiores e cutscenes.',
-        matchText: 'qualidade ray tracing rt minimo medio alto bvh gi reflexos sombras',
-        resetField: 'rtQuality',
-        curLabel: curRtLabel,
-        controlHtml: renderCycleControl({
-          id: 'launch:rtQuality',
-          options: rtOptions,
-          currentValue: curRtQuality,
-          kindAttr: 'data-rt-quality="1"',
-        }),
-      }
-    })(),
     {
       id: 'launch:streamBudget',
       title: 'Orcamento de Streaming (Stream Budget MB)',
@@ -2311,11 +2285,6 @@ async function resetFocusedItem(): Promise<void> {
       case 'rt':
         config.launch.rt = defLaunch.rt
         break
-      case 'rtQuality':
-        queueSettingsBatch(rtQualityPatch('default'))
-        showToast(`"${item.title}" restaurado para o padrao.`)
-        render()
-        return
       case 'streamBudget':
         config.launch.streamBudget = defLaunch.streamBudget
         break
@@ -2631,18 +2600,6 @@ function wireHandlers(): void {
       const field = sel.dataset.launchField as 'console' | 'rt' | 'dlssVersion' | 'dlssPreset' | 'dlssInt8'
       config.launch[field] = sel.value
       enqueueConfigSave(field)
-      render()
-    }
-  })
-
-  document.querySelectorAll<HTMLSelectElement>('[data-rt-quality]').forEach((sel) => {
-    sel.onchange = () => {
-      const val = sel.value
-      if (val === 'custom') return
-      const id = val as RtQualityId
-      queueSettingsBatch(rtQualityPatch(id))
-      const label = RT_QUALITY_LEVELS.find((l) => l.value === id)?.label ?? val
-      showToast(`Qualidade do Ray Tracing: ${label}.`)
       render()
     }
   })
