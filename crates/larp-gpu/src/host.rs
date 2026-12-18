@@ -1827,6 +1827,31 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        // Native 16-bit shader ops (SM 6.2 `half` ALU): without the answer the
+        // translator turns on the 16-bit inter-stage signatures on its own and
+        // the driver refuses every graphics pipeline (E_INVALIDARG).
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        let native16 = device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+            .is_ok()
+            && o4.Native16BitShaderOpsSupported.as_bool();
+        larp_shader::emit::set_host_native_16bit(native16);
+        tracing::info!(native16, "host device: native 16-bit shader ops");
+        // Shader model 6.10: a ray query's triangle corners for the extended
+        // RT translations; without it they read the layer's copies.
+        let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: D3D_SHADER_MODEL(0x6A),
+        };
+        let corners = device
+            .CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut model).cast(), size_of_val(&model) as u32)
+            .is_ok()
+            && model.HighestShaderModel.0 >= 0x6A;
+        // Ray queries (tier 1.1) for the RT translations' host side.
+        let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+        let queries = device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut o5).cast(), size_of_val(&o5) as u32)
+            .is_ok()
+            && o5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
         let uma = {
             let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
             if device
@@ -1867,11 +1892,26 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let vendor_id = desc.as_ref().map(|d| d.VendorId);
+        let nvidia = vendor_id == Some(0x10de);
+        let native = !on_wine();
+        // The RT translations' host side: ray queries, the triangle corners
+        // shader model 6.10 gives (this build's replacements read the layer's
+        // copies), and the committed-query guard on Intel.
+        larp_shader::emit::sites::set_host_rt(queries, corners && native, native && vendor_id == Some(0x8086));
         larp_shader::emit::set_host_nvidia(nvidia);
+        // NVIDIA's Blackwell cards run their own forms of some lowered code.
+        larp_shader::emit::set_host_blackwell(
+            nvidia
+                && native
+                && desc
+                    .as_ref()
+                    .is_some_and(|d| is_nvidia_blackwell_description(&String::from_utf16_lossy(&d.Description))),
+        );
+        // NVIDIA's Windows drivers read the user-data rows' USER_ZERO.
+        larp_shader::emit::set_host_nvidia_windows(nvidia && native);
+        larp_shader::emit::set_host_amd(vendor_id == Some(0x1002));
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
@@ -13975,6 +14015,26 @@ pub(crate) fn on_wine() -> bool {
             !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
         }
     })
+}
+
+/// Whether a DXGI adapter description names an NVIDIA Blackwell card
+/// (RTX 50 series), which runs its own forms of some lowered code. Ada and
+/// Ampere say neither: their "RTX 50" is the Quadro RTX 5000's, and Ada's
+/// name names it.
+pub(crate) fn is_nvidia_blackwell_description(description: &str) -> bool {
+    let upper = description.to_ascii_uppercase();
+    if upper.contains("BLACKWELL") {
+        return true;
+    }
+    if upper.contains("QUADRO")
+        || upper.contains("RTX 5000")
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "ADA")
+    {
+        return false;
+    }
+    upper.contains("RTX 50")
 }
 
 /// Copies host memory into title memory after a submission (what shaders

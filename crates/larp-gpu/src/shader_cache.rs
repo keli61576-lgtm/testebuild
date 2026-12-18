@@ -191,6 +191,19 @@ fn build() -> &'static [u8; 32] {
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        // And the host answers the rest of the translation reads: the NVIDIA
+        // extension marker, the ray-query triangle corners, AMD's forms, SM
+        // 6.2 native 16-bit shader ops, and the heap's first lane and BVH
+        // fences. A translation cached under another answer must not be
+        // served.
+        hash.update(&[
+            u8::from(larp_shader::emit::sites::nvapi_op98()),
+            u8::from(larp_shader::emit::sites::triangle_positions_6_10()),
+            u8::from(larp_shader::emit::host_is_amd()),
+            u8::from(larp_shader::emit::host_native_16bit()),
+            u8::from(larp_shader::emit::heap_first_lane()),
+            u8::from(larp_shader::emit::bvh_fences_enabled()),
+        ]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
