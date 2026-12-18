@@ -15387,14 +15387,6 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
-    /// Whether the adapter is a discrete NVIDIA card with its own video memory.
-    pub(crate) fn is_discrete_nvidia(&self) -> bool {
-        self.adapter
-            .as_ref()
-            .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory != 0)
-    }
-
     /// Whether the host adapter reports a Unified Memory Architecture (APU/iGPU).
     pub(crate) fn uma_classification(&self) -> Option<bool> {
         self.uma

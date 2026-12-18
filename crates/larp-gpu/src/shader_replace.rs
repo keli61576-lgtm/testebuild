@@ -318,11 +318,6 @@ const RETIRED: &[&str] = &[
     "6697dff15287e544.compute",
 ];
 
-/// Foliage pixel replacements use exact integer occupancy caching, but have
-/// only been visually checked on discrete NVIDIA hardware so far. Other
-/// adapters keep using the translated shaders until they are validated.
-const VOXEL_FOLIAGE_PIXEL_HASHES: [&str; 2] = ["64ea0f3428db6a24", "6539386abadf88c7"];
-
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
 fn retired(name: &str) -> bool {
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
@@ -713,13 +708,6 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
-    if stage == "pixel"
-        && VOXEL_FOLIAGE_PIXEL_HASHES.contains(&hash)
-        && !crate::host::host().is_some_and(crate::host::Host::is_discrete_nvidia)
-    {
-        tracing::info!(hash, stage, "voxel foliage replacement skipped on this adapter; using the translation");
-        return None;
-    }
     let file = file(hash, stage)?;
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
