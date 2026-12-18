@@ -1769,8 +1769,13 @@ fn create() -> windows::core::Result<Host> {
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
-                Ok(()) => layer.iter().for_each(|l| l.EnableDebugLayer()),
-                Err(e) => tracing::warn!(error = %e, "D3D12 debug layer: not available (LARP_D3D12_DEBUG)"),
+                Ok(()) => {
+                    layer.iter().for_each(|l| l.EnableDebugLayer());
+                    tracing::info!("D3D12 debug layer: on (LARP_D3D12_DEBUG)");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "D3D12 debug layer: not available (LARP_D3D12_DEBUG)")
+                }
             }
             // GPU-based validation (`LARP_D3D12_GBV`): out-of-range
             // descriptor heap indices and the like become messages naming
@@ -1870,6 +1875,12 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        if debug {
+            tracing::info!(
+                captured = messages.is_some(),
+                "D3D12 debug layer: message capture"
+            );
+        }
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
@@ -11167,6 +11178,11 @@ impl Host {
             }
         }
         text
+    }
+
+    /// Whether the debug layer's messages are captured (`LARP_D3D12_DEBUG`).
+    pub(crate) fn debug_layer(&self) -> bool {
+        self.messages.is_some()
     }
 
     /// Moves the debug layer's messages into our log; returns the first

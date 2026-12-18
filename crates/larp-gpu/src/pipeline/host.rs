@@ -1093,7 +1093,7 @@ impl HostPipeline {
                 return Self::build(shaders, g, quad, true);
             }
             Err(e) => {
-                tracing::warn!(error = %e, ?shaders, "host root signature: refused");
+                tracing::warn!(error = %e, ?shaders, debug_messages = host.debug_layer(), "host root signature: refused");
                 return None;
             }
         };
@@ -1149,7 +1149,7 @@ impl HostPipeline {
                     return Self::build(shaders, g, quad, true);
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
+                    tracing::warn!(error = %e, ?shaders, debug_messages = host.debug_layer(), "host pipeline: refused");
                     host.log_messages();
                     return None;
                 }
@@ -1236,7 +1236,7 @@ impl HostPipeline {
                     return Self::build(shaders, Some(g), quad, true);
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
+                    tracing::warn!(error = %e, ?shaders, debug_messages = host.debug_layer(), "host mesh pipeline: refused");
                     host.log_messages();
                     return None;
                 }
@@ -1382,7 +1382,7 @@ impl HostPipeline {
                 return Self::build(shaders, Some(g), quad, true);
             }
             Err(e) => {
-                tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
+                tracing::warn!(error = %e, ?shaders, debug_messages = host.debug_layer(), "host pipeline: refused");
                 host.log_messages();
                 return None;
             }
