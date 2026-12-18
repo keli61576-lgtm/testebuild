@@ -364,6 +364,14 @@ PSOutput main(PSInput inp)
                         }
                     }
                 }
+                else if (falloffExp == 0.0f)
+                {
+                    // Every tap has weight exactly 1. The integer occupancy
+                    // mask gives the same sum as the 27 scalar additions,
+                    // while avoiding the three nested loops for this case.
+                    occSum = float(countbits(occMask));
+                    wSum = 27.0f;
+                }
                 else
                 {
                     for (int ox = -1; ox <= 1; ++ox)
@@ -381,13 +389,9 @@ PSOutput main(PSInput inp)
                             for (int oz = -1; oz <= 1; ++oz)
                             {
                                 int cz = baseCell.z + oz;
-                                float w = 1.0f;
-                                if (falloffExp != 0.0f)
-                                {
-                                    float dz = fracOff.z + float(cz);
-                                    float t = saturate((sqrt(mad(dz, dz, dxy2)) - 1.5f) * NEG_TWO_THIRDS);
-                                    w = exp2(falloffExp * log2(t));
-                                }
+                                float dz = fracOff.z + float(cz);
+                                float t = saturate((sqrt(mad(dz, dz, dxy2)) - 1.5f) * NEG_TWO_THIRDS);
+                                float w = exp2(falloffExp * log2(t));
 
                                 uint tap = ((uint)(ox + 1) * 3u + (uint)(oy + 1)) * 3u + (uint)(oz + 1);
                                 if ((occMask & (1u << tap)) != 0u)
