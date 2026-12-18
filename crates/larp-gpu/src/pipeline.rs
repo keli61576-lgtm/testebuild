@@ -561,7 +561,15 @@ fn save_shader_diagnostics(
         "hash={hash}\nlabel={label}\nstage={stage}\nsource_container_bytes={}\n",
         source.len()
     );
-    match larp_shader::native_programs(source) {
+    let guest_programs = larp_shader::Container::parse(source)
+        .map_err(|error| error.to_string())
+        .and_then(|container| {
+            let dxil = container
+                .part(larp_shader::FourCC::DXIL)
+                .ok_or_else(|| "shader container has no DXIL part".to_owned())?;
+            larp_shader::native_programs(dxil.data).map_err(|error| error.to_string())
+        });
+    match guest_programs {
         Ok(programs) => {
             metadata.push_str(&format!("guest_programs={}\n", programs.len()));
             for (index, program) in programs.iter().enumerate() {
