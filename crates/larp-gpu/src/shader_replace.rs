@@ -300,12 +300,9 @@ const RETIRED: &[&str] = &[
     "89a622617919c92a.mesh",
     "a6a6702e5c2a8ba9.mesh",
     "b7a81f5b96f4ca93.mesh",
-    // Issue #109 / #123 / #31 / #63 / #80: orphaned foliage pixel replacements (paired with the
-    // retired mesh shaders above) plus hand-written graphics-stage replacements whose constant-row
-    // user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects, red foliage
-    // flicker, and tree model swapping on NVIDIA).
-    "64ea0f3428db6a24.pixel",
-    "6539386abadf88c7.pixel",
+    // Issue #109 / #123 / #31 / #63 / #80: remaining hand-written graphics-stage replacements whose
+    // constant-row user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects,
+    // red foliage flicker, and tree model swapping on NVIDIA).
     "43e24028d4a1faef.pixel",
     "43fc2af1f70920f1.pixel",
     "456f02b52910aabc.pixel",
@@ -320,6 +317,11 @@ const RETIRED: &[&str] = &[
     // #663, #675: the 0.6.0 local light march leaves bright blocks in nightclub fog.
     "6697dff15287e544.compute",
 ];
+
+/// Foliage pixel replacements use exact integer occupancy caching, but have
+/// only been visually checked on discrete NVIDIA hardware so far. Other
+/// adapters keep using the translated shaders until they are validated.
+const VOXEL_FOLIAGE_PIXEL_HASHES: [&str; 2] = ["64ea0f3428db6a24", "6539386abadf88c7"];
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
 fn retired(name: &str) -> bool {
@@ -711,6 +713,13 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+    if stage == "pixel"
+        && VOXEL_FOLIAGE_PIXEL_HASHES.contains(&hash)
+        && !crate::host::host().is_some_and(crate::host::Host::is_discrete_nvidia)
+    {
+        tracing::info!(hash, stage, "voxel foliage replacement skipped on this adapter; using the translation");
+        return None;
+    }
     let file = file(hash, stage)?;
     let with = match with_views(host, &file.views) {
         Ok(with) => with,

@@ -22,6 +22,7 @@
 // - Hoists voxel volume descriptor handle + `maxDist` out of the volume loop and vectorizes the
 //   84-byte volume struct from 20 scalar loads into 4x Load4 + Load3 + Load.
 // - Skips ~48% of the 27 voxel taps (`d2 >= 2.25f` when `falloffExp > 0`, where weight == 0 exactly).
+// - Caches each 3-bit X row from one or two 32-bit voxel words; the AO sums retain their original order.
 // - Eliminates all 67 v_mul_legacy_f32 5-inst sequences and 3 bogus WaveReadLaneFirst calls.
 
 cbuffer UserData : register(b0, space0)
@@ -263,6 +264,54 @@ PSOutput main(PSInput inp)
                 float3 fracOff = 0.5f - foundGridPos;
                 const float NEG_TWO_THIRDS = asfloat(0xbf2aaaabu);
 
+                // Cache the 3x3x3 occupancy taps by their contiguous X rows.
+                // The three adjacent X bits span at most two 32-bit words,
+                // so each valid (Y,Z) row needs one or two buffer reads
+                // instead of re-reading a word for every tap. The AO pass
+                // below keeps its original float operation and accumulation
+                // order; this pass only gathers the same integer occupancy bits.
+                uint occMask = 0u;
+                if (foundDims.x != 0u && foundDims.y != 0u && foundDims.z != 0u)
+                {
+                    for (int oz = -1; oz <= 1; ++oz)
+                    {
+                        int cz = baseCell.z + oz;
+                        if ((uint)cz >= foundDims.z) continue;
+                        for (int oy = -1; oy <= 1; ++oy)
+                        {
+                            int cy = baseCell.y + oy;
+                            if ((uint)cy >= foundDims.y) continue;
+
+                            int xFirst = max(baseCell.x - 1, 0);
+                            int xLast = min(baseCell.x + 1, (int)foundDims.x - 1);
+                            uint firstBit = ((uint)cz * foundDims.y + (uint)cy) * foundDims.x + (uint)xFirst;
+                            uint firstWordOff = (firstBit >> 5u) << 2u;
+                            uint firstBits = matBuf.Load(raw_off(matBase, foundBfOff + firstWordOff));
+                            uint lastBit = ((uint)cz * foundDims.y + (uint)cy) * foundDims.x + (uint)xLast;
+                            uint lastWordOff = (lastBit >> 5u) << 2u;
+                            uint lastBits = firstBits;
+                            if (lastWordOff != firstWordOff)
+                            {
+                                lastBits = matBuf.Load(raw_off(matBase, foundBfOff + lastWordOff));
+                            }
+
+                            for (int ox = -1; ox <= 1; ++ox)
+                            {
+                                int cx = baseCell.x + ox;
+                                if ((uint)cx >= foundDims.x) continue;
+                                uint bitIdx = ((uint)cz * foundDims.y + (uint)cy) * foundDims.x + (uint)cx;
+                                uint wordOff = (bitIdx >> 5u) << 2u;
+                                uint bits = wordOff == firstWordOff ? firstBits : lastBits;
+                                if ((bits & (1u << (bitIdx & 31u))) != 0u)
+                                {
+                                    uint tap = ((uint)(ox + 1) * 3u + (uint)(oy + 1)) * 3u + (uint)(oz + 1);
+                                    occMask |= 1u << tap;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 float occSum = 0.0f;
                 float wSum = 0.0f;
 
@@ -272,14 +321,12 @@ PSOutput main(PSInput inp)
                     for (int ox = -1; ox <= 1; ++ox)
                     {
                         int cx = baseCell.x + ox;
-                        bool inX = (uint(cx) < foundDims.x);
                         float dx = fracOff.x + float(cx);
                         float dx2 = dx * dx;
 
                         for (int oy = -1; oy <= 1; ++oy)
                         {
                             int cy = baseCell.y + oy;
-                            bool inXY = inX && (uint(cy) < foundDims.y);
                             float dy = fracOff.y + float(cy);
                             float dxy2 = mad(dy, dy, dx2);
                             if (dxy2 >= 2.25f) continue;
@@ -307,15 +354,10 @@ PSOutput main(PSInput inp)
                                     w = exp2(falloffExp * log2(t));
                                 }
 
-                                if (inXY && (uint(cz) < foundDims.z))
+                                uint tap = ((uint)(ox + 1) * 3u + (uint)(oy + 1)) * 3u + (uint)(oz + 1);
+                                if ((occMask & (1u << tap)) != 0u)
                                 {
-                                    uint bitIdx = (uint(cz) * foundDims.y + uint(cy)) * foundDims.x + uint(cx);
-                                    uint wordOff = (bitIdx >> 5u) << 2u;
-                                    uint bits = matBuf.Load(raw_off(matBase, foundBfOff + wordOff));
-                                    if ((bits & (1u << (bitIdx & 31u))) != 0u)
-                                    {
-                                        occSum += w;
-                                    }
+                                    occSum += w;
                                 }
                                 wSum += w;
                             }
@@ -327,14 +369,12 @@ PSOutput main(PSInput inp)
                     for (int ox = -1; ox <= 1; ++ox)
                     {
                         int cx = baseCell.x + ox;
-                        bool inX = (uint(cx) < foundDims.x);
                         float dx = fracOff.x + float(cx);
                         float dx2 = dx * dx;
 
                         for (int oy = -1; oy <= 1; ++oy)
                         {
                             int cy = baseCell.y + oy;
-                            bool inXY = inX && (uint(cy) < foundDims.y);
                             float dy = fracOff.y + float(cy);
                             float dxy2 = mad(dy, dy, dx2);
 
@@ -349,15 +389,10 @@ PSOutput main(PSInput inp)
                                     w = exp2(falloffExp * log2(t));
                                 }
 
-                                if (inXY && (uint(cz) < foundDims.z))
+                                uint tap = ((uint)(ox + 1) * 3u + (uint)(oy + 1)) * 3u + (uint)(oz + 1);
+                                if ((occMask & (1u << tap)) != 0u)
                                 {
-                                    uint bitIdx = (uint(cz) * foundDims.y + uint(cy)) * foundDims.x + uint(cx);
-                                    uint wordOff = (bitIdx >> 5u) << 2u;
-                                    uint bits = matBuf.Load(raw_off(matBase, foundBfOff + wordOff));
-                                    if ((bits & (1u << (bitIdx & 31u))) != 0u)
-                                    {
-                                        occSum += w;
-                                    }
+                                    occSum += w;
                                 }
                                 wSum += w;
                             }
