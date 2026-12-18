@@ -561,6 +561,38 @@ fn save_shader_diagnostics(
         "hash={hash}\nlabel={label}\nstage={stage}\nsource_container_bytes={}\n",
         source.len()
     );
+    match larp_shader::native_programs(source) {
+        Ok(programs) => {
+            metadata.push_str(&format!("guest_programs={}\n", programs.len()));
+            for (index, program) in programs.iter().enumerate() {
+                let guest_stage = format!("{:?}", program.stage).to_ascii_lowercase();
+                match larp_shader::gfx10::decode(&program.code) {
+                    Ok(instructions) => {
+                        let mut assembly = String::new();
+                        for instruction in &instructions {
+                            assembly.push_str(&format!(
+                                "{:06x}: {}\n",
+                                instruction.offset,
+                                instruction.text(program.wave64)
+                            ));
+                        }
+                        let asm_name = format!("{hash}.{stage}.{index}.{guest_stage}.gfx10.s");
+                        match std::fs::write(dir.join(asm_name), assembly) {
+                            Ok(()) => metadata.push_str(&format!(
+                                "guest_program_{index}_stage={guest_stage}\nguest_program_{index}_gfx10_instructions={}\n",
+                                instructions.len()
+                            )),
+                            Err(error) => tracing::warn!(hash, stage, %error, "shader diagnostics: cannot save GFX10 assembly"),
+                        }
+                    }
+                    Err(error) => metadata.push_str(&format!(
+                        "guest_program_{index}_gfx10_disassembly_error={error}\n"
+                    )),
+                }
+            }
+        }
+        Err(error) => metadata.push_str(&format!("guest_disassembly_error={error}\n")),
+    }
     match translated {
         Ok(shader) => {
             let bytes = &shader.host.dxil;
