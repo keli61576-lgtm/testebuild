@@ -738,9 +738,15 @@ mod tiled_shadow_tests {
         }
         // The six #432 routes, plus the translated fallback for plain Cascades.
         for h in [0xf133e35efed2a48a, 0x20b78ee12ecdb57d, 0xce79e9eba7ae0348,
-                  0xfa0bd10a35bfef3c, 0x922e1d0ee1e19a85, 0xbe6ce5d849d51127,
+                  0xfa0bd10a35bfef3c,
                   0x191ecaed66eea3b1] {
             assert_eq!(super::rule_of(h), None, "{h:016x}");
+            assert!(stripped_gone_of(h), "missing guarded form: {h:016x}");
+        }
+        // The two cascaded CB kernels use the exact wave-wide lowering with proved scalar
+        // first-lane reads, while retaining the same stripped fallback if that form is refused.
+        for h in [0x922e1d0ee1e19a85, 0xbe6ce5d849d51127] {
+            assert_eq!(super::rule_of(h), Some(super::Rule::WaveWideMade), "{h:016x}");
             assert!(stripped_gone_of(h), "missing guarded form: {h:016x}");
         }
     }

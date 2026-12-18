@@ -29,6 +29,12 @@
     (0xabd7a22106898c66, Rule::LanePairs), // CS_ShadowRenderTiledMiscHairAlphaPPPC
     (0xd7db57731ada919b, Rule::LanePairs), // CS_ShadowRenderTiledCascadesAlphaPPPC
 
+    // The two cascaded CB kernels are among the measured GPU hotspots. Ask the exact
+    // console-wave lowering to derive first-lane values from their scalar inputs where it
+    // proves that safe; if it cannot, translation keeps its existing exact fallback.
+    (0x922e1d0ee1e19a85, Rule::WaveWideMade), // CS_ShadowRenderTiledCascadesAlphaCB
+    (0xbe6ce5d849d51127, Rule::WaveWideMade), // CS_ShadowRenderTiledCascadesCB
+
     // CS_GenerateShadowMasks_HairOnly (8 x 8 threads: one 8 x 8-pixel tile per console wave).
     // The wave is the tile, and its 64 lanes are also 64 workers on a list:
     // - 0x7128-0x7364: six reductions over all 64 lanes (`s_or_saveexec_b64 s16, -1`, DPP
