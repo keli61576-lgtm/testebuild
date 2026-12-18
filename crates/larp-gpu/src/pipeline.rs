@@ -304,17 +304,11 @@ impl Shader {
                     done = Ok(t);
                     without = true;
                 }
-                // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
-                    }
-                }
+                // `LARP_SHADER_SAVE=<dir>` saves the title's DXIL container and our
+                // translated DXIL. `LARP_SHADER_SAVE_HASHES` can limit this to a
+                // comma/space-separated set of 16-digit hashes, avoiding a dump of
+                // every shader in a large title.
+                save_shader_diagnostics(&self.hash, self.stage, &self.container, &done);
                 // A program translated with screen effects left out (`shader_cache::postfx_strips`,
                 // the screen effect options) keeps that translation: a replacement was written
                 // from the translation with them (the composite's, 7c649c422f6208e4, has the
@@ -512,6 +506,75 @@ impl Shader {
                 }
             },
         )
+    }
+}
+
+/// Saves only requested shader containers and their translations when enabled.
+/// The filter is read once so checking it adds no per-frame environment work.
+fn save_shader_diagnostics(
+    hash: &str,
+    stage: &str,
+    source: &[u8],
+    translated: &Result<Translated, String>,
+) {
+    use std::sync::OnceLock;
+
+    let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") else {
+        return;
+    };
+    static FILTER: OnceLock<Option<std::collections::HashSet<String>>> = OnceLock::new();
+    let filter = FILTER.get_or_init(|| {
+        std::env::var("LARP_SHADER_SAVE_HASHES").ok().map(|value| {
+            value
+                .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .map(|part| part.trim().to_ascii_lowercase())
+                .collect()
+        })
+    });
+    if filter
+        .as_ref()
+        .is_some_and(|hashes| !hashes.contains(&hash.to_ascii_lowercase()))
+    {
+        return;
+    }
+
+    let dir = std::path::PathBuf::from(dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(path = %dir.display(), %error, "shader diagnostics: cannot create output folder");
+        return;
+    }
+    let stem = format!("{hash}.{stage}");
+    if let Err(error) = std::fs::write(dir.join(format!("{stem}.cdxil")), source) {
+        tracing::warn!(hash, stage, %error, "shader diagnostics: cannot save source DXIL");
+        return;
+    }
+    let label = match hash {
+        "776d835da5ffa646" => "Gather_Classified_18",
+        "87df99711607dd60" => "Gather_Classified_19",
+        "915ed81ea580a276" => "Gather_Classified_3",
+        "be6ce5d849d51127" => "CS_ShadowRenderTiledCascadesCB",
+        "922e1d0ee1e19a85" => "CS_ShadowRenderTiledCascadesAlphaCB",
+        _ => "unknown",
+    };
+    let mut metadata = format!(
+        "hash={hash}\nlabel={label}\nstage={stage}\nsource_container_bytes={}\n",
+        source.len()
+    );
+    match translated {
+        Ok(shader) => {
+            let bytes = &shader.host.dxil;
+            if let Err(error) = std::fs::write(dir.join(format!("{stem}.dxil")), bytes) {
+                tracing::warn!(hash, stage, %error, "shader diagnostics: cannot save translated DXIL");
+            }
+            metadata.push_str(&format!("translation=ok\ntranslated_dxil_bytes={}\n", bytes.len()));
+        }
+        Err(error) => {
+            metadata.push_str(&format!("translation=failed\nerror={error}\n"));
+        }
+    }
+    if let Err(error) = std::fs::write(dir.join(format!("{stem}.txt")), metadata) {
+        tracing::warn!(hash, stage, %error, "shader diagnostics: cannot save metadata");
     }
 }
 
