@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_pipeline::{Cache, Converter};
-use larp_shader::emit::{HostShader, StaticSampler, Strips, UserData};
+use larp_shader::emit::{HostShader, PromoCbv, StaticSampler, StoreKind, StoreProvenance, Strips, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
@@ -191,6 +191,19 @@ fn build() -> &'static [u8; 32] {
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        // And the host answers the rest of the translation reads: the NVIDIA
+        // extension marker, the ray-query triangle corners, AMD's forms, SM
+        // 6.2 native 16-bit shader ops, and the heap's first lane and BVH
+        // fences. A translation cached under another answer must not be
+        // served.
+        hash.update(&[
+            u8::from(larp_shader::emit::sites::nvapi_op98()),
+            u8::from(larp_shader::emit::sites::triangle_positions_6_10()),
+            u8::from(larp_shader::emit::host_is_amd()),
+            u8::from(larp_shader::emit::host_native_16bit()),
+            u8::from(larp_shader::emit::heap_first_lane()),
+            u8::from(larp_shader::emit::bvh_fences_enabled()),
+        ]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
@@ -515,7 +528,7 @@ fn encode(s: &HostShader) -> Vec<u8> {
     out.extend(&s.dxil);
     word(&mut out, s.user_data.len() as u32);
     for u in &s.user_data {
-        for v in [u.index, u32::from(u.slot), root_code(u.root), u.dword] {
+        for v in [u.index, u32::from(u.slot), root_code(u.root), u.dword, u.sparse] {
             word(&mut out, v);
         }
     }
@@ -580,6 +593,26 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, u32::from(s.global_sampler_regs));
+    word(&mut out, u32::from(s.store_provenance.store_flags));
+    word(&mut out, u32::from(s.store_provenance.accesses_resources));
+    word(&mut out, s.store_provenance.written_table_uavs.len() as u32);
+    for &(slot, dword, kind) in &s.store_provenance.written_table_uavs {
+        word(&mut out, u32::from(slot));
+        word(&mut out, dword);
+        word(&mut out, kind as u32);
+    }
+    word(&mut out, s.flat_tables.len() as u32);
+    for &(slot, entries) in &s.flat_tables {
+        word(&mut out, u32::from(slot));
+        word(&mut out, entries);
+    }
+    word(&mut out, s.promo_cbvs.len() as u32);
+    for &cbv in &s.promo_cbvs {
+        for value in [u32::from(cbv.table_slot), u32::from(cbv.entry_idx), u32::from(cbv.reg), cbv.max_bytes] {
+            word(&mut out, value);
+        }
+    }
     out
 }
 
@@ -613,6 +646,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
             slot: u8::try_from(r.word()?).ok()?,
             root: root_type(r.word()?),
             dword: r.word()?,
+            sparse: r.word()?,
         });
     }
     let n = r.word()? as usize;
@@ -665,21 +699,59 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let global_sampler_regs = r.word()? != 0;
+    let store_flags = r.word()?;
+    let accesses_resources = r.word()? != 0;
+    let n = r.word()? as usize;
+    let mut written_table_uavs = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        written_table_uavs.push((
+            u8::try_from(r.word()?).ok()?,
+            r.word()?,
+            match r.word()? {
+                0 => StoreKind::Buffer,
+                _ => StoreKind::Image,
+            },
+        ));
+    }
+    let n = r.word()? as usize;
+    let mut flat_tables = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        flat_tables.push((u8::try_from(r.word()?).ok()?, r.word()?));
+    }
+    let n = r.word()? as usize;
+    let mut promo_cbvs = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        promo_cbvs.push(PromoCbv {
+            table_slot: u8::try_from(r.word()?).ok()?,
+            entry_idx: u16::try_from(r.word()?).ok()?,
+            reg: u8::try_from(r.word()?).ok()?,
+            max_bytes: r.word()?,
+        });
+    }
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
         user_data,
         samplers,
         static_samplers,
+        global_sampler_regs,
         root_cbvs,
         root_srvs,
         root_uavs,
+        store_provenance: StoreProvenance {
+            store_flags: store_flags as u16,
+            accesses_resources,
+            written_table_uavs,
+        },
         root_indexed_views,
         half_views,
         half_accesses,
         lds_meetings,
         constant_reads,
         slot_views,
+        flat_tables,
+        promo_cbvs,
     })
 }
 
