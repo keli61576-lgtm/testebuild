@@ -6610,9 +6610,10 @@ impl State {
                             // of the list's scratch memory, which nothing
                             // else writes; the list holds it until its reset.
                             unsafe {
-                                std::ptr::copy_nonoverlapping(from.as_ptr(), data.cast::<u32>(), from.len());
+                                let to = data.cast::<u32>();
+                                std::ptr::copy_nonoverlapping(from.as_ptr(), to, from.len());
                                 for k in from.len()..(FLAT_CBV_BYTES / 4) as usize {
-                                    *data.add(k) = null_word;
+                                    *to.add(k) = null_word;
                                 }
                             }
                             gpu
