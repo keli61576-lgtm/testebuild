@@ -6590,7 +6590,14 @@ impl State {
                     continue;
                 };
                 let gpu = match self.chunk_gpu.get(&p.chunk) {
-                    Some(&(base, width)) if base != 0 && p.offset % PROMO_ALIGN == 0 && p.offset + FLAT_CBV_BYTES <= width => base + p.offset,
+                    Some(&(base, width))
+                        if base != 0
+                            && p.offset % PROMO_ALIGN == 0
+                            && p.len as u64 * 4 >= FLAT_CBV_BYTES
+                            && p.offset + FLAT_CBV_BYTES <= width =>
+                    {
+                        base + p.offset
+                    }
                     _ => match list.scratch(FLAT_CBV_BYTES) {
                         Some((gpu, data)) => {
                             let from: &[u32] = match p.source {
@@ -6598,16 +6605,22 @@ impl State {
                                 Source::Own(start) => &words[start..start + p.len],
                             };
                             let from = &from[..from.len().min((FLAT_CBV_BYTES / 4) as usize)];
+                            let null_word = host.title_null();
                             // SAFETY: room for the table's window at `data`,
                             // of the list's scratch memory, which nothing
                             // else writes; the list holds it until its reset.
                             unsafe {
                                 std::ptr::copy_nonoverlapping(from.as_ptr(), data.cast::<u32>(), from.len());
-                                std::ptr::write_bytes(data.add(from.len() * 4), 0, FLAT_CBV_BYTES as usize - from.len() * 4);
+                                for k in from.len()..(FLAT_CBV_BYTES / 4) as usize {
+                                    *data.add(k) = null_word;
+                                }
                             }
                             gpu
                         }
-                        None => continue,
+                        None => {
+                            once!(slot, "draw: dropped, no scratch memory for a flat table's window");
+                            return None;
+                        }
                     },
                 };
                 flat_vas.push((slot, gpu));
