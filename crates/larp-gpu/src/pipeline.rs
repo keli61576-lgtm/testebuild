@@ -447,7 +447,7 @@ impl Shader {
         // The on-disk shader cache's key does not say which root ABI the
         // translation was made for, so this compiles fresh, past it.
         let strips = crate::shader_cache::postfx_strips(&self.container);
-        let base = || {
+        let base = || -> Result<Translated, String> {
             crate::descriptor::host::probe_view_limit();
             larp_shader::emit::with_postfx_strips(strips, || {
                 let host = if quad {
