@@ -475,7 +475,7 @@ impl Shader {
             } else {
                 promo_run()
             };
-            made.ok().map(Translated::from_host)
+            made.ok().map(Arc::new)
         } else {
             let flat = !drop_flat && larp_shader::emit::flat_table_uldc_enabled();
             let promo = !drop_promo && larp_shader::emit::promo_cbv_uldc_enabled();
@@ -483,26 +483,10 @@ impl Shader {
                 larp_shader::emit::with_promo_cbv_uldc(promo, base)
             })
             .ok()
-            .map(Translated::from_host)
+            .map(Arc::new)
         };
         map.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made.clone());
         made
-    }
-
-    /// A variant's own `Translated`, with its DXIL kept in `host.dxil` for
-    /// the pipeline build that asked for it (the variant is never shed).
-    fn from_host(host: larp_shader::emit::HostShader) -> Translated {
-        Translated {
-            host,
-            used: Vec::new(),
-            stores: true,
-            stores_by_address: true,
-            stores_images: true,
-            threads: None,
-            replaced: false,
-            dxil: Mutex::new(None),
-            plan: OnceLock::new(),
-        }
     }
 
     #[cold]

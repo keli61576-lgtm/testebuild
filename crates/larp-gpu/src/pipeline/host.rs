@@ -892,6 +892,7 @@ impl HostPipeline {
         // lists again, from a translation made without them.
         let mut specialized: Vec<Option<Arc<Translated>>> = vec![None; stages.len()];
         let mut previous_retry: Option<RootBudgetRetry> = None;
+        let mut zero_gs_rect = false;
         let (root, root_blob, bound, places, dxils) = loop {
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
@@ -1160,7 +1161,7 @@ impl HostPipeline {
             }
         }
         let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
-        let zero_gs_rect = compute.is_none()
+        zero_gs_rect = compute.is_none()
             && mesh.is_none()
             && g.is_some_and(|g| g.topology.0 == RECTANGLES)
             && stages.first().is_some_and(|&(vs_shader, _, vs_quad)| {

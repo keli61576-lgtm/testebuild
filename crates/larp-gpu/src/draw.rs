@@ -6774,7 +6774,8 @@ impl State {
             }
             built.owe();
             if changed {
-                (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words, align)?;
+                let (chunk, offset, _) = self.put(list, heap_key, host, &built.words, align)?;
+                (built.chunk, built.offset) = (chunk, offset);
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
@@ -6821,11 +6822,11 @@ impl State {
             }
             built.owe();
             if changed {
-                let Some(place) = self.put(list, heap_key, host, &built.words, align) else {
+                let Some((chunk, offset, _)) = self.put(list, heap_key, host, &built.words, align) else {
                     built.made = false;
                     return None;
                 };
-                (built.chunk, built.offset) = place;
+                (built.chunk, built.offset) = (chunk, offset);
             }
             built.counts = now;
             return Some(());
