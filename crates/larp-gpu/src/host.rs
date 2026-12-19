@@ -12742,7 +12742,19 @@ impl HostList {
     /// keeping a command list's tables in one chunk and avoiding cross-chunk copies.
     #[allow(clippy::type_complexity)]
     pub(crate) fn scratch_words(&self, words: usize) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
-        let (place, gpu, data) = self.scratch_at(words as u64 * 4, true, 16)?;
+        self.scratch_words_aligned(words, 16)
+    }
+
+    /// [`Self::scratch_words`], at an allocation alignment of `align` bytes
+    /// (a flat table's root CBV reads its list at [`windows::Win32::Graphics::Direct3D12::D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT`],
+    /// `crate::draw`).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn scratch_words_aligned(
+        &self,
+        words: usize,
+        align: u64,
+    ) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
+        let (place, gpu, data) = self.scratch_at(words as u64 * 4, true, align)?;
         let (buffer, offset) = place?;
         Some((buffer, offset, gpu, data))
     }

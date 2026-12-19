@@ -565,6 +565,10 @@ pub(crate) struct Stage {
     /// The stage fell back to the unreplaced translation after D3D12 refused
     /// a pipeline that used a shader replacement (`Shader::unreplaced_translated`).
     pub(crate) fallback: bool,
+    /// Its flat tables as root CBVs: (title table slot, root parameter),
+    /// declared at [`larp_shader::emit::FLAT_TABLE_SPACE`] and bound per draw
+    /// (`crate::draw`).
+    pub(crate) flat_tables: Vec<(u8, u32)>,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Arc<Plan>,
 }
@@ -574,6 +578,9 @@ pub(crate) struct Stage {
 pub(crate) struct Plan {
     /// It reads its view tables through lists (`t<SLOT_TABLES>`).
     pub(crate) lists: bool,
+    /// Its flat tables as root CBVs: (title table slot, root parameter),
+    /// bound per draw (`crate::draw`).
+    pub(crate) flat_tables: Vec<(u8, u32)>,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
@@ -645,6 +652,7 @@ impl Plan {
             .filter(|u| u.root == RootType::Table)
             .map(|u| u.slot)
             .chain(table_used.iter().map(|u| u.slot))
+            .chain(host.flat_tables.iter().map(|&(slot, _)| slot))
             .collect();
         slots.sort_unstable();
         slots.dedup();
@@ -699,7 +707,8 @@ impl Plan {
             })
             .collect();
         Plan {
-            lists: host.root_srvs.contains(&SLOT_TABLES),
+            lists: host.root_srvs.contains(&SLOT_TABLES) || !host.flat_tables.is_empty(),
+            flat_tables: host.flat_tables.clone(),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,
@@ -853,11 +862,6 @@ impl HostPipeline {
         for &(s, _, quad) in &stages {
             translation(s, quad, fallback)?;
         }
-        let dxils: Vec<Option<Arc<[u8]>>> = stages.iter().map(|&(s, _, quad)| s.dxil_bytes(quad, fallback)).collect();
-        if dxils.iter().any(Option::is_none) {
-            tracing::warn!(?shaders, "host pipeline: shader DXIL unavailable");
-            return None;
-        }
         if compute.is_none() && g.is_none() {
             return refuse("graphics state not kept (plain description)", shaders);
         }
@@ -883,6 +887,12 @@ impl HostPipeline {
         };
         let mut shared_sys_srvs: Vec<(u8, u32)> = Vec::new();
 
+        // The retry's own translations: a stage whose flat-table root CBVs
+        // were dropped (`RootBudgetRetry`) reads its tables through the
+        // lists again, from a translation made without them.
+        let mut specialized: Vec<Option<Arc<Translated>>> = vec![None; stages.len()];
+        let mut previous_retry: Option<RootBudgetRetry> = None;
+        let (root, root_blob, bound, places, dxils) = loop {
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
         // The ranges table parameters point at, alive until the root
@@ -892,9 +902,26 @@ impl HostPipeline {
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places: Vec<u8> = Vec::new();
         let mut bound = Vec::new();
-        for &(shader, visibility, quad) in &stages {
-            let translated = translation(shader, quad, fallback)?;
-            let t = &translated.host;
+        let dxils: Vec<Option<Arc<[u8]>>> = stages
+            .iter()
+            .enumerate()
+            .map(|(i, &(s, _, quad))| match &specialized[i] {
+                Some(t) => Some(Arc::from(t.host.dxil.clone())),
+                None => s.dxil_bytes(quad, fallback),
+            })
+            .collect();
+        if dxils.iter().any(Option::is_none) {
+            tracing::warn!(?shaders, "host pipeline: shader DXIL unavailable");
+            return None;
+        }
+        for (stage_at, &(shader, visibility, quad)) in stages.iter().enumerate() {
+            let (t, plan) = match &specialized[stage_at] {
+                Some(alt) => (&alt.host, alt.plan()),
+                None => {
+                    let base = translation(shader, quad, fallback)?;
+                    (&base.host, base.plan())
+                }
+            };
             let stage_fallback = fallback && !quad && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
                 shader: shader.clone(),
@@ -907,7 +934,8 @@ impl HostPipeline {
                 heap_structures: !stage_fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
                 fallback: stage_fallback,
-                plan: translated.plan(),
+                flat_tables: Vec::new(),
+                plan,
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {
@@ -1057,6 +1085,24 @@ impl HostPipeline {
             places.extend(
                 super::samplers::places(&host.device, &declared.iter().map(|&(_, s)| s).collect::<Vec<_>>()),
             );
+            // The stage's flat tables: one root CBV each at
+            // `FLAT_TABLE_SPACE`, `DATA_STATIC_WHILE_SET_AT_EXECUTE` (the
+            // backing is CPU-written before the list runs and read-only on
+            // the GPU; see `crate::draw`).
+            for &(slot, _) in &t.flat_tables {
+                stage.flat_tables.push((slot, params.len() as u32));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(slot),
+                            RegisterSpace: larp_shader::emit::FLAT_TABLE_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
             for (register, s) in declared {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
@@ -1075,6 +1121,43 @@ impl HostPipeline {
                 });
             }
             bound.push(stage);
+        }
+        // The flat tables widen the root signature. Past the 64-DWORD
+        // budget, drop them: the stage reads its tables through the lists
+        // again, from a translation made without them (`RootBudgetRetry`).
+        let dwords = root_signature_dwords(&params);
+        if dwords > MAX_ROOT_SIGNATURE_DWORDS
+            && previous_retry != Some(RootBudgetRetry::DropAllFlat)
+            && stages.iter().enumerate().any(|(i, &(s, _, q))| {
+                specialized[i].is_none()
+                    && translation(&s, q, fallback).is_some_and(|t| !t.host.flat_tables.is_empty())
+            })
+        {
+            previous_retry = Some(RootBudgetRetry::DropAllFlat);
+            tracing::info!(?shaders, dwords, "flat-table ULDC: root signature > 64 DWORDs; retrying through the lists");
+            let mut failed = false;
+            for (i, &(shader, _, quad)) in stages.iter().enumerate() {
+                if specialized[i].is_some() {
+                    continue;
+                }
+                let Some(base) = translation(&shader, quad, fallback) else {
+                    failed = true;
+                    break;
+                };
+                if base.host.flat_tables.is_empty() {
+                    continue;
+                }
+                match shader.translated_without_uldc(quad, true, false, false) {
+                    Some(t) => specialized[i] = Some(t),
+                    None => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if !failed {
+                continue;
+            }
         }
         let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
         let zero_gs_rect = compute.is_none()
@@ -1104,6 +1187,8 @@ impl HostPipeline {
                 tracing::warn!(error = %e, ?shaders, debug_messages = host.debug_layer(), "host root signature: refused");
                 return None;
             }
+        };
+        break (root, root_blob, bound, places, dxils);
         };
         // Only names the cached blobs from here on.
         let root_blob: Cow<'_, [u8]> = if places.is_empty() {
@@ -1680,6 +1765,34 @@ fn code_bytes<'a>(code: &'a D3D12_SHADER_BYTECODE) -> &'a [u8] {
     }
     // SAFETY: a translation's own bytes, alive while its shader is.
     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }
+}
+
+/// The root signature's own budget in DWORDs (`D3D12_MAX_ROOT_COST`): a
+/// 32-bit-constants parameter costs a dword per value, a descriptor table
+/// one and a root descriptor two; static samplers are free.
+pub(crate) const MAX_ROOT_SIGNATURE_DWORDS: u32 = 64;
+
+/// The sum of a root signature's parameters' DWORDs.
+fn root_signature_dwords(params: &[D3D12_ROOT_PARAMETER1]) -> u32 {
+    params
+        .iter()
+        .map(|p| match p.ParameterType {
+            D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => unsafe { p.Anonymous.Constants.Num32BitValues },
+            D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => 1,
+            D3D12_ROOT_PARAMETER_TYPE_CBV | D3D12_ROOT_PARAMETER_TYPE_SRV | D3D12_ROOT_PARAMETER_TYPE_UAV => 2,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// How a root signature past [`MAX_ROOT_SIGNATURE_DWORDS`] retries: the
+/// flat-table root CBVs are dropped and the stage reads its tables through
+/// the lists again, from a translation made without them
+/// (`Shader::translated_without_uldc`). Promo CBVs are made only when a
+/// launch setting asks for them, so `DropPromo` has nothing to drop here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootBudgetRetry {
+    DropAllFlat,
 }
 
 /// Root signature flags tailored to the active stages of the pipeline.

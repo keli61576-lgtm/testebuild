@@ -421,6 +421,90 @@ impl Shader {
         self.unreplaced_translated_slow()
     }
 
+    /// The translation with its flat-table (`FLAT_TABLE_SPACE`) and promo
+    /// (`PROMO_CBV_SPACE`) root CBVs left out: what a pipeline whose root
+    /// signature is past the 64-DWORD budget retries with
+    /// (`super::host::RootBudgetRetry`). Held in memory only: the on-disk
+    /// shader cache's key does not say which root ABI the translation was
+    /// made for (`super::host::MAX_ROOT_SIGNATURE_DWORDS`).
+    pub(crate) fn translated_without_uldc(
+        &self,
+        quad: bool,
+        drop_flat: bool,
+        drop_promo: bool,
+        preserve_stage_defaults: bool,
+    ) -> Option<Arc<Translated>> {
+        static WITHOUT_ULDC: OnceLock<Mutex<HashMap<[u8; 32], Option<Arc<Translated>>>>> = OnceLock::new();
+        let mut key = blake3::Hasher::new();
+        key.update(b"larp-no-uldc-epoch2-v1");
+        key.update(self.hash.as_bytes());
+        key.update(&[u8::from(quad), u8::from(drop_flat), u8::from(drop_promo), u8::from(preserve_stage_defaults)]);
+        let key = *key.finalize().as_bytes();
+        let map = WITHOUT_ULDC.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return cached.clone();
+        }
+        // The on-disk shader cache's key does not say which root ABI the
+        // translation was made for, so this compiles fresh, past it.
+        let strips = crate::shader_cache::postfx_strips(&self.container);
+        let base = || {
+            crate::descriptor::host::probe_view_limit();
+            larp_shader::emit::with_postfx_strips(strips, || {
+                let host = if quad {
+                    larp_shader::emit::translate_quad_masked(&self.container)
+                } else {
+                    larp_shader::emit::translate(&self.container)
+                }
+                .map_err(|e| e.to_string())?;
+                let c = larp_shader::Container::parse(&self.container).map_err(|e| e.to_string())?;
+                let programs = match c.part(larp_shader::FourCC::DXIL) {
+                    Some(part) => larp_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+                    None => Vec::new(),
+                };
+                Ok(native_half(host, programs))
+            })
+        };
+        let made = if preserve_stage_defaults {
+            let promo_run = || if drop_promo {
+                larp_shader::emit::with_promo_cbv_uldc(false, base)
+            } else {
+                base()
+            };
+            let made = if drop_flat {
+                larp_shader::emit::with_flat_table_uldc(false, promo_run)
+            } else {
+                promo_run()
+            };
+            made.ok().map(Translated::from_host)
+        } else {
+            let flat = !drop_flat && larp_shader::emit::flat_table_uldc_enabled();
+            let promo = !drop_promo && larp_shader::emit::promo_cbv_uldc_enabled();
+            larp_shader::emit::with_flat_table_uldc(flat, || {
+                larp_shader::emit::with_promo_cbv_uldc(promo, base)
+            })
+            .ok()
+            .map(Translated::from_host)
+        };
+        map.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made.clone());
+        made
+    }
+
+    /// A variant's own `Translated`, with its DXIL kept in `host.dxil` for
+    /// the pipeline build that asked for it (the variant is never shed).
+    fn from_host(host: larp_shader::emit::HostShader) -> Translated {
+        Translated {
+            host,
+            used: Vec::new(),
+            stores: true,
+            stores_by_address: true,
+            stores_images: true,
+            threads: None,
+            replaced: false,
+            dxil: Mutex::new(None),
+            plan: OnceLock::new(),
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn unreplaced_translated_slow(&self) -> Option<&Translated> {
