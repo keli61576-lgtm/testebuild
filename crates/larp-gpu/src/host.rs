@@ -14498,6 +14498,8 @@ impl Meter {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
         let dropped = crate::draw::take_dropped() as f64 / frames;
+        let (binds, clean) = crate::draw::take_binds();
+        let (binds, clean) = (binds as f64 / frames, clean as f64 / frames);
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
@@ -14751,8 +14753,11 @@ impl Meter {
             );
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
-                 on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
+                 on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame, {binds:.0} binds/frame \
+                 ({clean:.0} skipped whole by the clean-bind key); dropped per frame: \
                  {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
+                binds,
+                clean,
                 making = crate::pipeline::making(),
             );
             let unattributed_ms = (ms - cpu - gpu - phase[HITCH_PRESENT]).max(0.0);
