@@ -2427,6 +2427,20 @@ fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 }
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
+/// Binds of draws and dispatches ([`State::bind`]) since the last
+/// [`take_binds`], and those the clean-bind key skipped whole.
+static BINDS: AtomicU64 = AtomicU64::new(0);
+static CLEAN_BINDS: AtomicU64 = AtomicU64::new(0);
+
+/// Binds of draws and dispatches since the last call, and those the
+/// clean-bind key skipped whole ([`State::bind`]).
+pub(crate) fn take_binds() -> (u64, u64) {
+    (
+        BINDS.swap(0, Ordering::Relaxed),
+        CLEAN_BINDS.swap(0, Ordering::Relaxed),
+    )
+}
+
 /// Marks the last traced draw as not run on the host.
 #[cfg(feature = "diagnostics")]
 fn dropped(pipeline: usize) {
@@ -3873,6 +3887,7 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        BINDS.fetch_add(1, Ordering::Relaxed);
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -3909,6 +3924,7 @@ impl State {
                 frame: crate::frame::current(),
             };
             if self.clean_bind[usize::from(compute)] == Some(key) {
+                CLEAN_BINDS.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
             self.clean_bind[usize::from(compute)] = None;

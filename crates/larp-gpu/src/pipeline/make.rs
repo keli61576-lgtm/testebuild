@@ -176,6 +176,27 @@ static PRELOAD_UNSEEN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
 static PRELOAD_DRAWN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
 static PRELOAD_RAM_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
+/// The floor preloading degrades to once a tier's own floor is not met
+/// ([`preload_allowed_for`]): a small-RAM PC keeps preloading down to this
+/// instead of stopping at the tier floor, moving world-load compiles into
+/// the startup hold, where nothing waits for them. `LARP_PRELOAD_FLOOR_MB`
+/// overrides it (0 turns the degradation off); never under 256 MiB.
+fn preload_tight_floor() -> Option<u64> {
+    static FLOOR: OnceLock<Option<u64>> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        match std::env::var("LARP_PRELOAD_FLOOR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            Some(0) => None,
+            Some(mb) => Some(mb.saturating_mul(1 << 20).max(256 << 20)),
+            None => Some(640 << 20),
+        }
+    })
+}
+
+static PRELOAD_TIGHT_TOLD: AtomicBool = AtomicBool::new(false);
+
 fn preload_allowed_for(tier: u8) -> bool {
     let mode = preload_no_depth_mode();
     let Some(floor) = preload_floor_for(mode, tier) else {
@@ -193,7 +214,19 @@ fn preload_allowed_for(tier: u8) -> bool {
     const SAMPLE_STRIDE: u64 = 32;
     if PRELOAD_RAM_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
         let headroom = avail_memory_headroom();
+        let tight = preload_tight_floor().filter(|&f| headroom_allows_preload(headroom, f));
         if !headroom_allows_preload(headroom, floor) {
+            if let Some(tight_mb) = tight {
+                if !PRELOAD_TIGHT_TOLD.swap(true, Ordering::Relaxed) {
+                    tracing::info!(
+                        tier,
+                        floor_mb = floor >> 20,
+                        tight_floor_mb = tight_mb >> 20,
+                        "pipelines: RAM headroom under the tier preload floor, preloading on to the tight floor"
+                    );
+                }
+                return true;
+            }
             if !exhausted.swap(true, Ordering::Relaxed) {
                 let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
                 tracing::info!(
@@ -842,7 +875,12 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 fn wait_for(p: &Arc<Pending>, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait until made");
     feeder();
-    if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
+    let first_wait = IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0;
+    if first_wait {
+        AVAILABLE.notify_all();
+        spawn_burst_workers();
+    }
+    if first_wait {
         let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
         match episode.as_mut() {
             Some(e) => e.ended = None,
@@ -914,14 +952,16 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         );
     }
     let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
+    let last = IN_WAIT.fetch_sub(1, Ordering::Relaxed) == 1;
     if let Some(e) = episode.as_mut() {
         e.waits += 1;
         e.longest = e.longest.max(waited);
-        if IN_WAIT.fetch_sub(1, Ordering::Relaxed) == 1 {
+        if last {
             e.ended = Some(Instant::now());
         }
-    } else {
-        IN_WAIT.fetch_sub(1, Ordering::Relaxed);
+    }
+    if last {
+        AVAILABLE.notify_all();
     }
 }
 
@@ -1797,25 +1837,67 @@ fn in_world_requested_cap() -> usize {
     })
 }
 
+/// The most workers a gameplay burst may run in total. When title threads are
+/// waiting for pipelines outside a bulk build, compilation is on the frame
+/// path (a world load can burst thousands of `pso_wait` phases at once), so
+/// more workers may pop than the in-world cap allows; they leave with the
+/// burst ([`spawn_burst_workers`]). An asked count (`LARP_PIPELINE_WORKERS`)
+/// keeps the pool as planned; `LARP_IN_WORLD_BURST_WORKERS` overrides the
+/// target (0 turns bursts off).
+fn burst_cap() -> usize {
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        if std::env::var_os("LARP_PIPELINE_WORKERS").is_some() {
+            return 0;
+        }
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let default = logical.clamp(2, 24).min(6);
+        let cap = std::env::var("LARP_IN_WORLD_BURST_WORKERS")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map_or(default, |n| n.min(12));
+        tracing::info!(
+            burst_cap = cap,
+            logical,
+            "host pipeline workers: gameplay burst cap"
+        );
+        cap
+    })
+}
+
+/// Whether a gameplay burst is under way: title threads are waiting for
+/// pipelines outside a bulk build ([`wait_for`], `IN_WAIT`).
+fn burst_active() -> bool {
+    burst_cap() > 0 && !bulk_building() && IN_WAIT.load(Ordering::Relaxed) != 0
+}
+
 /// Whether burst worker `index` leaves once the startup menu hold ends
 /// (`index >= steady && !holding`).
 fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
 }
 
-fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
+fn next(worker: usize, steady: usize, burst_worker: bool) -> Option<Arc<Pending>> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
     loop {
-        if leaves(worker, steady, holding_input()) {
+        let out = if burst_worker {
+            !burst_active()
+        } else {
+            leaves(worker, steady, holding_input())
+        };
+        if out {
             queue.done(worker);
             return None;
         }
         // MiniXS #501: during gameplay (!bulk_building()), cap background QUEUED
         // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
         // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
-        let popped = if bulk_building() || worker < cap {
+        // During a burst ([`burst_active`]) compilation is on the frame path,
+        // so every worker pops like during a bulk build until the waits end.
+        let burst = burst_active();
+        let popped = if bulk_building() || worker < cap || burst {
             queue.pop(worker)
         } else if worker < req_cap {
             queue.pop_requested(worker)
@@ -2239,59 +2321,132 @@ fn sync_driver_compiler_priority(bulk: bool) {
     }
 }
 
-/// Starts the workers ([`worker_count`]) on first use.
+/// The planned worker counts ([`worker_count`]) the pool started with, read
+/// back by [`spawn_burst_workers`].
+static WORKER_PLAN: OnceLock<(usize, usize)> = OnceLock::new();
+
+/// Burst workers alive (`spawn_burst_workers`); the spawner raises it, an
+/// exiting burst worker lowers it.
+static BURST_RUNNING: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic burst-worker index, kept at or over the planned pool so the
+/// commit-headroom guard (`wait_for_commit_headroom`) always covers them.
+static BURST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Starts workers (`0..while_held`, [`worker_count`]) on first use.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
         let (steady, while_held) = worker_count();
+        let _ = WORKER_PLAN.set((steady, while_held));
         for i in 0..while_held {
-            let spawned = std::thread::Builder::new()
-                .name(format!("larp-pipelines-{i}"))
-                .spawn(move || {
-                    crate::host::disable_thread_power_throttling();
-                    // Its blobs wait for room in the writers' queue; a
-                    // title thread's do not (`super::blobs::queue`).
-                    super::blobs::waits_for_room();
-                    let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
-                    loop {
-                        if leaves(i, steady, holding_input()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
-                        let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        } else {
-                            wait_for_commit_headroom(i);
-                        }
-                        let asked = Instant::now();
-                        let Some(p) = next(i, steady) else {
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        };
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
-                WORKERS.fetch_add(1, Ordering::Relaxed);
+            if spawn_worker(i, steady, false) {
                 running = true;
             }
         }
         running
     })
+}
+
+/// Starts gameplay burst workers while title threads are waiting for
+/// pipelines ([`burst_active`]), up to [`burst_cap`] in total: compilation is
+/// on the frame path then, so the burst compiles with more workers than the
+/// in-world cap allows. Called on every wait ([`wait_for`]); the workers
+/// leave with the burst, and a later one spawns again.
+fn spawn_burst_workers() {
+    let Some((steady, while_held)) = WORKER_PLAN.get() else {
+        return;
+    };
+    let cap = burst_cap();
+    if cap == 0 {
+        return;
+    }
+    let floor = (*while_held).min(cap);
+    let target = u64::try_from(cap.saturating_sub(floor)).unwrap_or(u64::MAX);
+    let mut have = BURST_RUNNING.load(Ordering::Relaxed);
+    while have < target {
+        match BURST_RUNNING.compare_exchange(have, have + 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => {
+                let i =
+                    floor + usize::try_from(BURST_SEQ.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+                if !spawn_worker(i, *steady, true) {
+                    BURST_RUNNING.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+            }
+            Err(now) => have = now,
+        }
+    }
+}
+
+/// Starts pipeline worker `i`. A burst worker (`burst_worker`) pops and runs
+/// at normal priority only while a burst lasts, and its index is at or over
+/// the planned pool so the commit-headroom guard always covers it.
+fn spawn_worker(i: usize, steady: usize, burst_worker: bool) -> bool {
+    let name = if burst_worker {
+        format!("larp-pipelines-burst-{i}")
+    } else {
+        format!("larp-pipelines-{i}")
+    };
+    let spawned = std::thread::Builder::new().name(name).spawn(move || {
+        crate::host::disable_thread_power_throttling();
+        // Its blobs wait for room in the writers' queue; a
+        // title thread's do not (`super::blobs::queue`).
+        super::blobs::waits_for_room();
+        let mut current_bulk = None;
+        sync_worker_priority(bulk_building(), &mut current_bulk);
+        loop {
+            let out = if burst_worker {
+                !burst_active()
+            } else {
+                leaves(i, steady, holding_input())
+            };
+            if out {
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                if burst_worker {
+                    BURST_RUNNING.fetch_sub(1, Ordering::Relaxed);
+                }
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            let bulk = bulk_building();
+            let boost = !bulk && burst_active();
+            sync_worker_priority(bulk || boost, &mut current_bulk);
+            if !bulk {
+                sync_driver_compiler_priority(false);
+            }
+            if bulk || burst_worker {
+                wait_for_commit_headroom(i);
+            }
+            let asked = Instant::now();
+            let Some(p) = next(i, steady, burst_worker) else {
+                if burst_worker {
+                    BURST_RUNNING.fetch_sub(1, Ordering::Relaxed);
+                }
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            };
+            let began = Instant::now();
+            BUSY.fetch_add(1, Ordering::Relaxed);
+            p.make();
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+            WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+            WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+            finished();
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            WORKERS.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "host pipeline workers: one not started");
+            false
+        }
+    }
 }
 
 /// The workers' time since the start, in ns: waiting for a pipeline to
