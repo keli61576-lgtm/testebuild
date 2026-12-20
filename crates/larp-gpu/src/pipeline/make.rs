@@ -176,6 +176,27 @@ static PRELOAD_UNSEEN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
 static PRELOAD_DRAWN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
 static PRELOAD_RAM_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
+/// The floor preloading degrades to once a tier's own floor is not met
+/// ([`preload_allowed_for`]): a small-RAM PC keeps preloading down to this
+/// instead of stopping at the tier floor, moving world-load compiles into
+/// the startup hold, where nothing waits for them. `LARP_PRELOAD_FLOOR_MB`
+/// overrides it (0 turns the degradation off); never under 256 MiB.
+fn preload_tight_floor() -> Option<u64> {
+    static FLOOR: OnceLock<Option<u64>> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        match std::env::var("LARP_PRELOAD_FLOOR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            Some(0) => None,
+            Some(mb) => Some(mb.saturating_mul(1 << 20).max(256 << 20)),
+            None => Some(640 << 20),
+        }
+    })
+}
+
+static PRELOAD_TIGHT_TOLD: AtomicBool = AtomicBool::new(false);
+
 fn preload_allowed_for(tier: u8) -> bool {
     let mode = preload_no_depth_mode();
     let Some(floor) = preload_floor_for(mode, tier) else {
@@ -193,7 +214,19 @@ fn preload_allowed_for(tier: u8) -> bool {
     const SAMPLE_STRIDE: u64 = 32;
     if PRELOAD_RAM_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
         let headroom = avail_memory_headroom();
+        let tight = preload_tight_floor().filter(|&f| headroom_allows_preload(headroom, f));
         if !headroom_allows_preload(headroom, floor) {
+            if let Some(tight_mb) = tight {
+                if !PRELOAD_TIGHT_TOLD.swap(true, Ordering::Relaxed) {
+                    tracing::info!(
+                        tier,
+                        floor_mb = floor >> 20,
+                        tight_floor_mb = tight_mb >> 20,
+                        "pipelines: RAM headroom under the tier preload floor, preloading on to the tight floor"
+                    );
+                }
+                return true;
+            }
             if !exhausted.swap(true, Ordering::Relaxed) {
                 let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
                 tracing::info!(
