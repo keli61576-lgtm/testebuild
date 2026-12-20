@@ -16,7 +16,7 @@
 //! our null command-list limits keep from running.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -951,10 +951,18 @@ pub(crate) fn host_counts() -> [u64; 4] {
 #[cfg(feature = "diagnostics")]
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
-/// Shader hashes as printed in the pipeline diagnostics.
+/// Shader hashes as printed in the pipeline diagnostics. The env form takes
+/// commas; the file form (`LARP_SKIP_PIPELINES_FILE`) takes one hash per line,
+/// commas, or any whitespace, so a hunt list of thousands of hashes fits
+/// where an environment variable would not. A line starting with `#` is a
+/// comment, so a found hash can be kept in the file but off.
 fn parse_skip_hashes(value: &str) -> Vec<String> {
     value
-        .split(',')
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split(|c: char| c == ',' || c.is_whitespace())
         .map(str::trim)
         .filter(|hash| !hash.is_empty())
         .filter_map(|hash| {
@@ -972,10 +980,18 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
 }
 
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
-    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    static HASHES: OnceLock<HashSet<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
-        let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
+        let mut list = parse_skip_hashes(&std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default());
+        match std::env::var_os("LARP_SKIP_PIPELINES_FILE").map(std::fs::read_to_string) {
+            Some(Ok(text)) => list.extend(parse_skip_hashes(&text)),
+            Some(Err(error)) => tracing::warn!(
+                %error,
+                "LARP_SKIP_PIPELINES_FILE: cannot read the skip list file, it is ignored"
+            ),
+            None => {}
+        }
+        list.into_iter().collect()
     });
     if hashes.is_empty() || shaders.iter().any(|shader| shader.cull) {
         return None;
