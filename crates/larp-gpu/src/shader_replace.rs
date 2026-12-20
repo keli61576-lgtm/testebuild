@@ -46,8 +46,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use larp_shader::emit::sites::{RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, USER_RTAS, is_rtas_slot};
 use larp_shader::emit::{
-    HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, StaticSampler, USER_DATA_SPACE,
-    USER_GROUP_BASE, UserData,
+    HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, StaticSampler, StoreProvenance,
+    USER_DATA_SPACE, USER_GROUP_BASE, UserData,
 };
 use larp_shader::{Container, DxilProgram, FourCC, HwStage, NativeProgram, ResourceType, RootType, ShaderKind};
 
@@ -323,6 +323,59 @@ const RETIRED: &[&str] = &[
 /// adapters keep using the translated shaders until they are validated.
 const VOXEL_FOLIAGE_PIXEL_HASHES: [&str; 2] = ["64ea0f3428db6a24", "6539386abadf88c7"];
 
+/// Replacements left out when the host GPU is NVIDIA's, with what goes
+/// wrong: the translation of the title's program is used instead.
+const NOT_ON_NVIDIA: &[(&str, &str)] = &[
+    // The projected-decal programs: with these on NVIDIA, car paint took
+    // stripes and ribs of other decals, specks, and blocky ground tyre marks.
+    // Leaving only these four out restores clean paint while keeping smooth shadows.
+    ("1f1fbd86759b3da2", DECALS), // CS_ProjDecalReduceClassification_Scalarized
+    ("b96880482a17f632", DECALS), // CS_ProjDecalReduceClassification_Vectorized
+    ("c4183d3cbee28e8e", DECALS), // CS_ProjDecalResolve_Vectorized
+    ("e4a9f58e3acfcf7b", DECALS), // CS_ProjDecalResolve_Scalarized
+];
+
+const DECALS: &str = "projected decals came out on the wrong surfaces: striped or green car paint, blocky tyre marks";
+
+/// `LARP_SHADER_REPLACE_NVIDIA=all`: [`NOT_ON_NVIDIA`] is used on NVIDIA
+/// too, to try them with another driver.
+fn keep_all_on_nvidia() -> bool {
+    std::env::var("LARP_SHADER_REPLACE_NVIDIA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+}
+
+/// Whether the GPU the host device is made on is NVIDIA's: DXGI's first
+/// adapter, which `D3D12CreateDevice` takes with no adapter given.
+fn nvidia_host() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: read-only DXGI queries.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|factory| factory.EnumAdapters1(0))
+            .and_then(|adapter| adapter.GetDesc1())
+            .is_ok_and(|desc| desc.VendorId == 0x10de)
+    }
+}
+
+/// The replacement hashes left out on this adapter: [`NOT_ON_NVIDIA`] on an
+/// NVIDIA GPU, empty elsewhere or with [`keep_all_on_nvidia`]. Each left-out
+/// hash is logged once, at the folder's read.
+fn excluded_on_nvidia() -> std::collections::HashSet<&'static str> {
+    if !nvidia_host() || keep_all_on_nvidia() {
+        return std::collections::HashSet::new();
+    }
+    let mut excluded = std::collections::HashSet::new();
+    for &(hash, what) in NOT_ON_NVIDIA {
+        if excluded.insert(hash) {
+            tracing::info!(
+                hash,
+                "shader replacement left out on an NVIDIA GPU: {what}; the translation is used \
+                 (LARP_SHADER_REPLACE_NVIDIA=all keeps it)"
+            );
+        }
+    }
+    excluded
+}
+
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
 fn retired(name: &str) -> bool {
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
@@ -334,6 +387,13 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    let excluded = excluded_on_nvidia();
+    if !excluded.is_empty() {
+        paths.retain(|p| {
+            let prefix = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
+            !prefix.is_some_and(|h| excluded.contains(h))
+        });
+    }
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
@@ -692,7 +752,7 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
             }
         } else {
             let index = with.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
-            with.user_data.push(UserData { index, slot: v.slot, root, dword: v.dword });
+            with.user_data.push(UserData { index, slot: v.slot, root, dword: v.dword, sparse: index });
         }
         let slot = SLOT_RTAS + v.k;
         if !with.root_srvs.contains(&slot) {
@@ -721,7 +781,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     let file = file(hash, stage)?;
-    let with = match with_views(host, &file.views) {
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -734,6 +794,22 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    // Translated pure-table shaders decode raw-view shifts from `t252` bits
+    // 28..29 and omit [`larp_shader::emit::SLOT_SHIFTS`] (`t253`) from
+    // `root_srvs`. Replacement shaders receive the table lists' words and
+    // still read `t253`, which the host always keeps populated
+    // (`State::view_shifts`).
+    if !with.root_srvs.contains(&SLOT_SHIFTS)
+        && file.bindings.iter().any(|b| {
+            b.kind == 4
+                && !b.structure
+                && b.space == ROOT_CBV_SPACE
+                && b.lower <= u32::from(SLOT_SHIFTS)
+                && u32::from(SLOT_SHIFTS) <= b.upper
+        })
+    {
+        with.root_srvs.push(SLOT_SHIFTS);
+    }
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
         (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)
@@ -851,15 +927,19 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),
+        global_sampler_regs: false,
         root_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
+        store_provenance: StoreProvenance::unknown(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),
         half_accesses: 0,
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
     };
     for p in &native.layout {
         match p.root {
@@ -867,7 +947,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
                 for dword in 0..p.sgprs.max(1) {
                     let index = u32::from(p.user_data) + dword;
                     if !host.user_data.iter().any(|u| u.index == index) {
-                        host.user_data.push(UserData { index, slot: p.slot, root: p.root, dword });
+                        host.user_data.push(UserData { index, slot: p.slot, root: p.root, dword, sparse: index });
                     }
                 }
             }
@@ -906,7 +986,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         if host.user_data.iter().any(|u| u.index == index) {
             return refuse(format!("user-data dword {index} is the layout's and the group base's"));
         }
-        host.user_data.push(UserData { index, slot: 0, root: RootType::Other(USER_GROUP_BASE), dword: 0 });
+        host.user_data.push(UserData { index, slot: 0, root: RootType::Other(USER_GROUP_BASE), dword: 0, sparse: index });
     }
     for &(words, compare) in &f.samplers {
         let mut s = StaticSampler::from_words(words);

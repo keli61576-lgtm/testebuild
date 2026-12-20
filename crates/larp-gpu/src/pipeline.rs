@@ -421,6 +421,74 @@ impl Shader {
         self.unreplaced_translated_slow()
     }
 
+    /// The translation with its flat-table (`FLAT_TABLE_SPACE`) and promo
+    /// (`PROMO_CBV_SPACE`) root CBVs left out: what a pipeline whose root
+    /// signature is past the 64-DWORD budget retries with
+    /// (`super::host::RootBudgetRetry`). Held in memory only: the on-disk
+    /// shader cache's key does not say which root ABI the translation was
+    /// made for (`super::host::MAX_ROOT_SIGNATURE_DWORDS`).
+    pub(crate) fn translated_without_uldc(
+        &self,
+        quad: bool,
+        drop_flat: bool,
+        drop_promo: bool,
+        preserve_stage_defaults: bool,
+    ) -> Option<Arc<Translated>> {
+        static WITHOUT_ULDC: OnceLock<Mutex<HashMap<[u8; 32], Option<Arc<Translated>>>>> = OnceLock::new();
+        let mut key = blake3::Hasher::new();
+        key.update(b"larp-no-uldc-epoch2-v1");
+        key.update(self.hash.as_bytes());
+        key.update(&[u8::from(quad), u8::from(drop_flat), u8::from(drop_promo), u8::from(preserve_stage_defaults)]);
+        let key = *key.finalize().as_bytes();
+        let map = WITHOUT_ULDC.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(cached) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return cached.clone();
+        }
+        // The on-disk shader cache's key does not say which root ABI the
+        // translation was made for, so this compiles fresh, past it.
+        let strips = crate::shader_cache::postfx_strips(&self.container);
+        let base = || -> Result<Translated, String> {
+            crate::descriptor::host::probe_view_limit();
+            larp_shader::emit::with_postfx_strips(strips, || {
+                let host = if quad {
+                    larp_shader::emit::translate_quad_masked(&self.container)
+                } else {
+                    larp_shader::emit::translate(&self.container)
+                }
+                .map_err(|e| e.to_string())?;
+                let c = larp_shader::Container::parse(&self.container).map_err(|e| e.to_string())?;
+                let programs = match c.part(larp_shader::FourCC::DXIL) {
+                    Some(part) => larp_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+                    None => Vec::new(),
+                };
+                Ok(native_half(host, programs))
+            })
+        };
+        let made = if preserve_stage_defaults {
+            let promo_run = || if drop_promo {
+                larp_shader::emit::with_promo_cbv_uldc(false, base)
+            } else {
+                base()
+            };
+            let made = if drop_flat {
+                larp_shader::emit::with_flat_table_uldc(false, promo_run)
+            } else {
+                promo_run()
+            };
+            made.ok().map(Arc::new)
+        } else {
+            let flat = !drop_flat && larp_shader::emit::flat_table_uldc_enabled();
+            let promo = !drop_promo && larp_shader::emit::promo_cbv_uldc_enabled();
+            larp_shader::emit::with_flat_table_uldc(flat, || {
+                larp_shader::emit::with_promo_cbv_uldc(promo, base)
+            })
+            .ok()
+            .map(Arc::new)
+        };
+        map.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made.clone());
+        made
+    }
+
     #[cold]
     #[inline(never)]
     fn unreplaced_translated_slow(&self) -> Option<&Translated> {
@@ -1391,7 +1459,7 @@ mod shed_tests {
     use super::*;
     // Ported from DarlingLucia 03ad2d8 (LARP_SHED_DXIL).
     fn host_shader(dxil: Vec<u8>) -> larp_shader::emit::HostShader {
-        larp_shader::emit::HostShader { stage: larp_shader::HwStage::Ps, dxil, user_data: Vec::new(), samplers: Vec::new(), static_samplers: Vec::new(), root_cbvs: Vec::new(), root_srvs: Vec::new(), root_uavs: Vec::new(), root_indexed_views: Vec::new(), half_views: Vec::new(), half_accesses: 0, lds_meetings: [0; 2], constant_reads: Vec::new(), slot_views: Vec::new() }
+        larp_shader::emit::HostShader { stage: larp_shader::HwStage::Ps, dxil, user_data: Vec::new(), samplers: Vec::new(), static_samplers: Vec::new(), global_sampler_regs: false, root_cbvs: Vec::new(), root_srvs: Vec::new(), root_uavs: Vec::new(), store_provenance: larp_shader::emit::StoreProvenance::no_stores(), root_indexed_views: Vec::new(), half_views: Vec::new(), half_accesses: 0, lds_meetings: [0; 2], constant_reads: Vec::new(), slot_views: Vec::new(), flat_tables: Vec::new(), promo_cbvs: Vec::new() }
     }
     fn translated(dxil: Vec<u8>, replaced: bool) -> Translated {
         let mut t = Translated { host: host_shader(dxil), used: Vec::new(), stores: false, stores_by_address: false, stores_images: false, threads: None, replaced, dxil: Mutex::new(None), plan: OnceLock::new() };

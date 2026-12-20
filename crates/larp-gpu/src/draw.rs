@@ -504,6 +504,13 @@ pub(crate) struct State {
     own_table_cache: crate::host::FastMap<(usize, u64, usize), (usize, u64, usize)>,
     /// 1-entry MRU for `list_views`: `(heap_key, chunk, view_slot)`.
     last_list_view: (usize, usize, u32),
+    /// The GPU address and width of each scratch chunk a list placed lists
+    /// in, by the chunk's buffer: what a flat table's root CBV is pointed
+    /// at (`State::place`, `State::stage_lists`).
+    chunk_gpu: crate::host::FastMap<usize, (u64, u64)>,
+    /// The flat table of the last bind, its null word and GPU address
+    /// (`State::null_flat_table_gpu`).
+    null_flat_table: (u32, u64),
     /// Cached `stage::region_in(&host.heap)` result for `self.heaps[0]`:
     /// `(title_heap_ptr, staged_here)`.
     last_staged_heap: (usize, bool),
@@ -926,6 +933,9 @@ struct Scratch {
     /// The tables' user-data dwords of a stage that reads its tables
     /// through lists, by root parameter ([`State::table_lists`]).
     made: Vec<(u8, u32)>,
+    /// The GPU addresses of a stage's flat tables, by title table slot
+    /// ([`State::table_lists`], [`State::bind`]).
+    flat_vas: Vec<(u8, u64)>,
     /// [`State::memory_ready`]: the root views' addresses and the root
     /// constants.
     addresses: Vec<u64>,
@@ -965,9 +975,10 @@ impl SingleSlots {
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, tables } = self;
+        let Scratch { values, made, flat_vas, addresses, constants, rtvs, tables } = self;
         values.reuse();
         made.reuse();
+        flat_vas.reuse();
         addresses.reuse();
         constants.reuse();
         rtvs.reuse();
@@ -1045,6 +1056,7 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles = SingleSlots::default();
         self.list_views.clear();
+        self.chunk_gpu.clear();
         self.byte_views.clear();
         self.own_cache_list = 0;
         self.own_table_cache.clear();
@@ -1685,6 +1697,31 @@ const SINGLES_AT_ONCE: u32 = 16;
 /// The most entries a table's list has: a selected entry past it (an index
 /// from a root constant) is not written.
 const LIST_MOST: u32 = 1 << 14;
+
+/// The alignment a root constant buffer view's address is held to
+/// (`D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT`).
+const PROMO_ALIGN: u64 = windows::Win32::Graphics::Direct3D12::D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as u64;
+/// What a flat table's root CBV covers: the whole table's window, 4096
+/// entries of 16 bytes (`larp_shader::emit::FLAT_TABLE_SPACE`).
+const FLAT_CBV_BYTES: u64 = 65536;
+
+/// The GPU address of a table of `FLAT_CBV_BYTES / 16` entries, each the
+/// null entry `null_word`: what [`State::null_flat_table_gpu`] hands a bind.
+fn null_flat_cb(null_word: u32) -> Option<u64> {
+    static MADE: std::sync::Mutex<Vec<(u32, ID3D12Resource, u64)>> = std::sync::Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, _, va)) = made.iter().find(|m| m.0 == null_word) {
+        return Some(va);
+    }
+    let (buffer, data) = crate::host::host()?.upload_buffer(crate::hostmem::Pool::Bind, FLAT_CBV_BYTES)?;
+    crate::host::name(&buffer, || "space3 flat-table nulls".into());
+    let va = unsafe {
+        std::slice::from_raw_parts_mut(data.cast::<u32>(), (FLAT_CBV_BYTES / 4) as usize).fill(null_word);
+        buffer.GetGPUVirtualAddress()
+    };
+    made.push((null_word, buffer, va));
+    Some(va)
+}
 
 /// How many of the entries of `table`, a handle that lies in `heap`
 /// ([`crate::descriptor::Heap::index`]), lie in the heap: the first so
@@ -2826,6 +2863,8 @@ impl State {
             own_cache_list,
             own_table_cache,
             last_list_view,
+            chunk_gpu,
+            null_flat_table,
             last_staged_heap,
             last_sig,
             tables_gone,
@@ -2910,6 +2949,8 @@ impl State {
         *own_cache_list = 0;
         own_table_cache.reuse();
         *last_list_view = (0, 0, 0);
+        chunk_gpu.reuse();
+        *null_flat_table = (0, 0);
         *last_staged_heap = (0, false);
         *last_sig = (0, 0, None);
         *tables_gone = false;
@@ -4050,8 +4091,10 @@ impl State {
             // its view tables through lists (`t<SLOT_TABLES>`).
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
+            let mut flat_vas = std::mem::take(&mut self.scratch.flat_vas);
+            flat_vas.clear();
             let list_view = if plan.lists {
-                self.table_lists(list, t, plan, compute, list_ctx, &mut made, &mut any_owed)
+                self.table_lists(list, t, plan, compute, list_ctx, &mut made, &mut flat_vas, &mut any_owed)
             } else {
                 #[cfg(feature = "diagnostics")]
                 if !plan.table_used.is_empty() {
@@ -4065,6 +4108,7 @@ impl State {
             STORES.set(true);
             if plan.lists && list_view.is_none() {
                 self.scratch.made = made;
+                self.scratch.flat_vas = flat_vas;
                 once!(
                     "draw: dropped, its tables' lists could not be made (a table nothing described, no scratch memory or \
                      no free slot)"
@@ -4082,6 +4126,7 @@ impl State {
                 let writes = writes && t.stores_by_address;
                 let Some(ready) = self.memory_ready(list, compute, writes) else {
                     self.scratch.made = made;
+                    self.scratch.flat_vas = flat_vas;
                     once!("draw: dropped, its shader reads title memory by address and no view heap holds its views");
                     return false;
                 };
@@ -4134,6 +4179,36 @@ impl State {
                 }
             }
             self.scratch.made = made;
+            // Its flat tables: the lists the stage reads as root CBVs at
+            // [`larp_shader::emit::FLAT_TABLE_SPACE`], bound at each draw
+            // their place the bind's lists gave ([`State::table_lists`]).
+            if !stage.flat_tables.is_empty() {
+                let mut ok = true;
+                for &(slot, param) in &stage.flat_tables {
+                    let gpu = match flat_vas.iter().find(|m| m.0 == slot) {
+                        Some(&(_, va)) => va,
+                        None => match self.null_flat_table_gpu() {
+                            Some(va) => va,
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        },
+                    };
+                    if gpu == 0 || !gpu.is_multiple_of(PROMO_ALIGN) {
+                        once!(slot, gpu, "space3 flat-table Root CBV VA is null or misaligned; draw dropped");
+                        ok = false;
+                        break;
+                    }
+                    // SAFETY: an open list; `gpu` is 256B aligned with >= 64 KiB scratch backing.
+                    unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+                }
+                if !ok {
+                    self.scratch.flat_vas = flat_vas;
+                    return false;
+                }
+            }
+            self.scratch.flat_vas = flat_vas;
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
@@ -6068,6 +6143,7 @@ impl State {
         compute: bool,
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
+        flat_vas: &mut Vec<(u8, u64)>,
         any_owed: &mut bool,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
@@ -6077,7 +6153,7 @@ impl State {
         let mut scratch = std::mem::take(&mut self.scratch.tables);
         scratch.words.clear();
         scratch.starts.clear();
-        let handle = self.stage_lists(list, t, plan, compute, list_ctx, made, &mut scratch, any_owed);
+        let handle = self.stage_lists(list, t, plan, compute, list_ctx, made, flat_vas, &mut scratch, any_owed);
         // The views are needed only while making this stage's lists.
         scratch.twins.clear();
         self.scratch.tables = scratch;
@@ -6113,12 +6189,15 @@ impl State {
         compute: bool,
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
+        flat_vas: &mut Vec<(u8, u64)>,
         scratch: &mut TableScratch,
         any_owed: &mut bool,
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
         let TableScratch { words, starts, selected, twins, viewed, kinds } = scratch;
+        let has_flat = !plan.flat_tables.is_empty();
+        let align = if has_flat { PROMO_ALIGN } else { 16 };
         let Some((heap, host, heap_key, staged_here, list_id, live_serial)) = list_ctx else {
             if self.heaps[0] == 0 {
                 once!("draw: dropped, a stage reads its tables through lists without a bound view heap");
@@ -6315,7 +6394,7 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
-            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, align, &mut built);
             // Extract standing-list metadata directly from `built` before
             // putting it back, avoiding a redundant third `built_ref` lookup.
             let len = built.words.len();
@@ -6428,7 +6507,7 @@ impl State {
         }
         // The stage's own lists, together.
         if !words.is_empty() {
-            let (chunk, offset) = self.put(list, heap_key, host, words)?;
+            let (chunk, offset, _) = self.put(list, heap_key, host, words, align)?;
             for p in starts.iter_mut() {
                 if let Source::Own(start) = p.source {
                     (p.chunk, p.offset) = (chunk, offset + start as u64 * 4);
@@ -6460,7 +6539,7 @@ impl State {
                 if away == 0 {
                     break;
                 }
-                let (chunk, offset, to) = self.place(list, heap_key, host, away)?;
+                let (chunk, offset, _, to) = self.place(list, heap_key, host, away, align)?;
                 let mut at = 0;
                 for p in starts.iter_mut().filter(|p| p.chunk != target) {
                     {
@@ -6514,6 +6593,56 @@ impl State {
         if !lone {
             made.extend(starts.iter().map(|p| (p.slot, (p.offset * 8) as u32)));
         }
+        // A flat table's root CBV reads its list at the list's place in the
+        // list's scratch memory, on 256 bytes, with the table's window whole
+        // behind it; where it does not lie so, the list is copied into room
+        // of its own, the rest of the window the null entry (`crate::draw`).
+        if has_flat {
+            for &(slot, _) in &plan.flat_tables {
+                if flat_vas.iter().any(|m| m.0 == slot) {
+                    continue;
+                }
+                let Some(p) = starts.iter().find(|p| p.slot == slot) else {
+                    continue;
+                };
+                let gpu = match self.chunk_gpu.get(&p.chunk) {
+                    Some(&(base, width))
+                        if base != 0
+                            && p.offset % PROMO_ALIGN == 0
+                            && p.len as u64 * 4 >= FLAT_CBV_BYTES
+                            && p.offset + FLAT_CBV_BYTES <= width =>
+                    {
+                        base + p.offset
+                    }
+                    _ => match list.scratch(FLAT_CBV_BYTES) {
+                        Some((gpu, data)) => {
+                            let from: &[u32] = match p.source {
+                                Source::Table(table) => &self.built_ref(compute, table).words[..p.len],
+                                Source::Own(start) => &words[start..start + p.len],
+                            };
+                            let from = &from[..from.len().min((FLAT_CBV_BYTES / 4) as usize)];
+                            let null_word = host.title_null();
+                            // SAFETY: room for the table's window at `data`,
+                            // of the list's scratch memory, which nothing
+                            // else writes; the list holds it until its reset.
+                            unsafe {
+                                let to = data.cast::<u32>();
+                                std::ptr::copy_nonoverlapping(from.as_ptr(), to, from.len());
+                                for k in from.len()..(FLAT_CBV_BYTES / 4) as usize {
+                                    *to.add(k) = null_word;
+                                }
+                            }
+                            gpu
+                        }
+                        None => {
+                            once!(slot, "draw: dropped, no scratch memory for a flat table's window");
+                            return None;
+                        }
+                    },
+                };
+                flat_vas.push((slot, gpu));
+            }
+        }
         Some(host.gpu_handle(view))
     }
 
@@ -6543,6 +6672,7 @@ impl State {
         (table, first, described): (u64, u32, Described),
         now: Counts,
         reads: Reads<'_>,
+        align: u64,
         built: &mut Built,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
@@ -6674,7 +6804,8 @@ impl State {
             }
             built.owe();
             if changed {
-                (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
+                let (chunk, offset, _) = self.put(list, heap_key, host, &built.words, align)?;
+                (built.chunk, built.offset) = (chunk, offset);
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
@@ -6721,11 +6852,11 @@ impl State {
             }
             built.owe();
             if changed {
-                let Some(place) = self.put(list, heap_key, host, &built.words) else {
+                let Some((chunk, offset, _)) = self.put(list, heap_key, host, &built.words, align) else {
                     built.made = false;
                     return None;
                 };
-                (built.chunk, built.offset) = place;
+                (built.chunk, built.offset) = (chunk, offset);
             }
             built.counts = now;
             return Some(());
@@ -6998,10 +7129,11 @@ impl State {
         heap_key: usize,
         host: &crate::descriptor::host::HostHeap,
         n: usize,
-    ) -> Option<(usize, u64, *mut u32)> {
+        align: u64,
+    ) -> Option<(usize, u64, u64, *mut u32)> {
         // (The chunk's buffer is lent for this call, not counted: the list
         // holds the chunk until its reset, `HostList::scratch_words`.)
-        let Some((buffer, offset, _, to)) = list.scratch_words(n) else {
+        let Some((buffer, offset, gpu, to)) = list.scratch_words_aligned(n, align) else {
             once!("draw: dropped, no scratch memory for a stage's table lists");
             return None;
         };
@@ -7016,23 +7148,29 @@ impl State {
             self.list_views.insert((heap_key, chunk), view);
             self.last_list_view = (heap_key, chunk, view);
         }
-        Some((chunk, offset, to.cast()))
+        if align != 16 {
+            // SAFETY: a live buffer.
+            let width = unsafe { buffer.GetDesc() }.Width;
+            self.chunk_gpu.insert(chunk, (gpu - offset, width));
+        }
+        Some((chunk, offset, gpu, to.cast()))
     }
 
     /// `words` written into `list`'s scratch memory ([`State::place`]):
-    /// their chunk and byte offset.
+    /// their chunk, byte offset and GPU address.
     fn put(
         &mut self,
         list: &HostList,
         heap_key: usize,
         host: &crate::descriptor::host::HostHeap,
         words: &[u32],
-    ) -> Option<(usize, u64)> {
-        let (chunk, offset, to) = self.place(list, heap_key, host, words.len())?;
+        align: u64,
+    ) -> Option<(usize, u64, u64)> {
+        let (chunk, offset, gpu, to) = self.place(list, heap_key, host, words.len(), align)?;
         // SAFETY: room for these words of the list's scratch memory, which
         // nothing else writes.
         unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len()) };
-        Some((chunk, offset))
+        Some((chunk, offset, gpu))
     }
 
     /// The word a table's list holds for the record at `handle`, an entry
@@ -7402,6 +7540,23 @@ impl State {
         host.null_raw_at(index);
         self.list_views.insert((heap_key, 0), index);
         Some(index)
+    }
+
+    /// The GPU address of a flat table of nothing but the bound view heap's
+    /// null entry, read where a stage's flat table is bound but its list was
+    /// not made this bind (a table the stage names no entry of).
+    fn null_flat_table_gpu(&mut self) -> Option<u64> {
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let null_word = heap.host()?.title_null();
+        if self.null_flat_table.0 == null_word && self.null_flat_table.1 != 0 {
+            return Some(self.null_flat_table.1);
+        }
+        let gpu = null_flat_cb(null_word)?;
+        self.null_flat_table = (null_word, gpu);
+        Some(gpu)
     }
 
     /// A single dynamic slot of the view heap `heap_key`
