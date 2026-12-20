@@ -14756,8 +14756,6 @@ impl Meter {
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame, {binds:.0} binds/frame \
                  ({clean:.0} skipped whole by the clean-bind key); dropped per frame: \
                  {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
-                binds,
-                clean,
                 making = crate::pipeline::making(),
             );
             let unattributed_ms = (ms - cpu - gpu - phase[HITCH_PRESENT]).max(0.0);
