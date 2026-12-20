@@ -658,19 +658,37 @@ fn parse_bool_env(raw: Option<&str>) -> bool {
 
 /// When `LARP_PLACEABLE_ON_PC=1`, keep `Class::Placeable` title-memory
 /// copies in PC system memory so 4 GB cards preserve card VRAM for
-/// textures, geometry, and hardware RT structures.
+/// textures, geometry, and hardware RT structures. On a card whose budget
+/// is 4.5 GB or less this is so without the env (the layer asks the
+/// system's budget at the first call, `ask` names a lower one): their
+/// reads' cost over the bus is worth the VRAM there, where the copies on
+/// the card had the use a gigabyte past the target and the streamed
+/// textures thinned for want of room. The env's `0`/`off` keeps them on
+/// the card there.
 pub(crate) fn placeable_on_pc() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_bool_env(std::env::var("LARP_PLACEABLE_ON_PC").ok().as_deref());
+        let asked = std::env::var("LARP_PLACEABLE_ON_PC").ok();
+        let on = if asked.is_some() {
+            parse_bool_env(asked.as_deref())
+        } else {
+            crate::host::host()
+                .and_then(|h| h.video_memory())
+                .is_some_and(|[budget, ..]| budget != 0 && budget <= SMALL_CARD_BUDGET)
+        };
         if on {
             tracing::info!(
-                "card memory: LARP_PLACEABLE_ON_PC=1, keeping placeable copies and bind scratch in PC memory to reserve VRAM for textures, geometry and RT"
+                "card memory: keeping placeable copies and bind scratch in PC memory to reserve VRAM for textures, geometry and RT{}",
+                asked.map(|_| " (LARP_PLACEABLE_ON_PC)").unwrap_or_else(|| " (the card's budget is 4.5 GB or less)")
             );
         }
         on
     })
 }
+
+/// The budget at or under which [`placeable_on_pc`] holds without the env:
+/// a 4 GB card's, and half a 6 GB card's.
+const SMALL_CARD_BUDGET: u64 = (4 << 30) + (512 << 20);
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
