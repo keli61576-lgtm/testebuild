@@ -669,11 +669,13 @@ pub(crate) fn placeable_on_pc() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_PLACEABLE_ON_PC").ok();
-        let on = asked.as_deref().map(parse_bool_env).unwrap_or_else(|| {
+        let on = if asked.is_some() {
+            parse_bool_env(asked.as_deref())
+        } else {
             crate::host::host()
                 .and_then(|h| h.video_memory())
                 .is_some_and(|[budget, ..]| budget != 0 && budget <= SMALL_CARD_BUDGET)
-        });
+        };
         if on {
             tracing::info!(
                 "card memory: keeping placeable copies and bind scratch in PC memory to reserve VRAM for textures, geometry and RT{}",
