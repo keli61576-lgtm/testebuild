@@ -19,6 +19,59 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::host;
 
+/// Diagnostics: the root signature the host declares, one parameter per line
+/// (register, space, kind, visibility), for a refused pipeline.
+fn describe_root(params: &[D3D12_ROOT_PARAMETER1]) -> String {
+    let mut out = String::new();
+    for (i, p) in params.iter().enumerate() {
+        // SAFETY: the union arm matches `p.ParameterType`.
+        unsafe {
+            match p.ParameterType {
+                D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => {
+                    let c = p.Anonymous.Constants;
+                    out.push_str(&format!(
+                        "[{i} const b{} s{} n{} vis{}] ",
+                        c.ShaderRegister, c.RegisterSpace, c.Num32BitValues, p.ShaderVisibility.0
+                    ));
+                }
+                D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
+                    let t = p.Anonymous.DescriptorTable;
+                    let r = *t.pDescriptorRanges;
+                    out.push_str(&format!(
+                        "[{i} table ty{} reg{} s{} n{} vis{}] ",
+                        r.RangeType.0, r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors,
+                        p.ShaderVisibility.0
+                    ));
+                }
+                kind => {
+                    let d = p.Anonymous.Descriptor;
+                    out.push_str(&format!(
+                        "[{i} desc ty{} reg{} s{} vis{}] ",
+                        kind.0, d.ShaderRegister, d.RegisterSpace, p.ShaderVisibility.0
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Diagnostics: the binds a translated stage declares.
+fn describe_stage_binds(t: &larp_shader::emit::HostShader) -> String {
+    let static_regs: Vec<u8> = t.static_views.iter().map(|v| v.reg).collect();
+    format!(
+        "ud={} cbv={:?} srv={:?} uav={:?} flat={:?} promo={} static={:?} half={}",
+        t.user_data.len(),
+        t.root_cbvs,
+        t.root_srvs,
+        t.root_uavs,
+        t.flat_tables,
+        t.promo_cbvs.len(),
+        static_regs,
+        t.half_views.len()
+    )
+}
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -1068,6 +1121,30 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
+        // Diagnostics for the first refused pipeline: the root signature the
+        // host declares and the binds each stage declares, so the log names
+        // what a `CreatePipelineState` refusal is missing.
+        let refusal_detail = || {
+            static ONCE: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            tracing::warn!(
+                root = %describe_root(&params),
+                "pipeline refused: the root signature the host declares"
+            );
+            for (s, vis, q) in &stages {
+                if let Some(tr) = translation(s, *q, fallback) {
+                    tracing::warn!(
+                        shader = %s.hash,
+                        visibility = vis.0,
+                        binds = %describe_stage_binds(&tr.host),
+                        "pipeline refused: what the stage declares"
+                    );
+                }
+            }
+        };
         let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
         let zero_gs_rect = compute.is_none()
             && mesh.is_none()
@@ -1149,7 +1226,9 @@ impl HostPipeline {
                     return Self::build(shaders, g, quad, true);
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
+                    refusal_detail();
+                    refusal_detail();
+                tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
                     return None;
                 }
@@ -1236,6 +1315,7 @@ impl HostPipeline {
                     return Self::build(shaders, Some(g), quad, true);
                 }
                 Err(e) => {
+                    refusal_detail();
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
                     host.log_messages();
                     return None;

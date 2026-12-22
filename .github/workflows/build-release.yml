@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      # Branches de diagnóstico: compilam sem PR e sem tocar em `main`.
+      - 'diagnostico/**'
   pull_request:
   workflow_dispatch:
     inputs:
