@@ -37,6 +37,9 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
+# Unicode identifier tables, for the shader translator's build-time
+# normalization of its own sources (build.rs, MIT/Apache-2.0).
+unicode-ident = "1.0.27"
 memchr = "2.8.3"
 # x86-64 instruction decoding, for the loader's search of title code (MIT).
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
