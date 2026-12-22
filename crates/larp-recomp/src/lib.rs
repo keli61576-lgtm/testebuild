@@ -19,11 +19,28 @@
 //! loader can fall back cleanly.
 //!
 //! Ported from `larp-more-better`'s `larp-recomp` (GPL-3.0-or-later), trimmed
-//! to the occlusion subsystem and its detour infrastructure.
+//! to the occlusion, sync, and alloc subsystems and their detour
+//! infrastructure.
 
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub mod alloc;
 pub mod bridge;
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod occlusion;
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub mod sync;
+
+use std::sync::atomic::AtomicU64;
+
+/// Cumulative counters flushed in coarse batches from thread-local counters
+/// to avoid cross-core cache-line contention on render threads.
+pub struct RecompStats {
+    pub events: AtomicU64,
+}
+
+pub static STATS: RecompStats = RecompStats {
+    events: AtomicU64::new(0),
+};
 
 /// What became of replacing one title function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,23 +61,38 @@ pub struct Config {
     /// (`occlusion` module, AVX-512 with AVX2+FMA fallback; default on;
     /// `LARP_OCCLUSION_AVX512=0` or `LARP_RECOMP=0` disables).
     pub occlusion: bool,
+    /// Replace core concurrency & lock-free primitives (`sync` module;
+    /// `LARP_RECOMP_SYNC=0` or `LARP_RECOMP=0` disables).
+    pub sync: bool,
+    /// Replace LCM double-ended bump allocator, cache/NT buffer fills, and
+    /// relative align helpers (`alloc` module; `LARP_RECOMP_ALLOC=0` or
+    /// `LARP_RECOMP=0` disables).
+    pub alloc: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { occlusion: true }
+        Self {
+            occlusion: true,
+            sync: true,
+            alloc: true,
+        }
     }
 }
 
 impl Config {
     /// Whether any surgical recomp subsystem is enabled.
     pub fn any(self) -> bool {
-        self.occlusion
+        self.occlusion || self.sync || self.alloc
     }
 
-    /// Parse configuration from an environment-style master value.
+    /// Parse configuration from an environment-style master value: `1`/`on`
+    /// enables everything, `0`/`off` disables everything, and a module list
+    /// (`occlusion`, `sync`, `alloc`, comma or space separated) enables only
+    /// the listed subsystems.
     pub fn parse(master: Option<&str>) -> Self {
         let mut cfg = Self::default();
+        let mut listed = false;
         if let Some(spec) = master {
             for part in spec
                 .split([',', ';', ' '])
@@ -68,8 +100,51 @@ impl Config {
                 .filter(|s| !s.is_empty())
             {
                 match part.to_ascii_lowercase().as_str() {
-                    "1" | "on" | "all" | "true" | "occlusion" | "occ" => cfg.occlusion = true,
-                    "0" | "off" | "false" | "none" => cfg.occlusion = false,
+                    "1" | "on" | "all" | "true" => {
+                        cfg.occlusion = true;
+                        cfg.sync = true;
+                        cfg.alloc = true;
+                        listed = true;
+                    }
+                    "0" | "off" | "false" | "none" => {
+                        cfg.occlusion = false;
+                        cfg.sync = false;
+                        cfg.alloc = false;
+                        listed = true;
+                    }
+                    "occlusion" | "occ" => {
+                        if !listed {
+                            cfg = Self {
+                                occlusion: false,
+                                sync: false,
+                                alloc: false,
+                            };
+                            listed = true;
+                        }
+                        cfg.occlusion = true;
+                    }
+                    "sync" | "locks" => {
+                        if !listed {
+                            cfg = Self {
+                                occlusion: false,
+                                sync: false,
+                                alloc: false,
+                            };
+                            listed = true;
+                        }
+                        cfg.sync = true;
+                    }
+                    "alloc" | "lcm" => {
+                        if !listed {
+                            cfg = Self {
+                                occlusion: false,
+                                sync: false,
+                                alloc: false,
+                            };
+                            listed = true;
+                        }
+                        cfg.alloc = true;
+                    }
                     _ => {}
                 }
             }
@@ -77,10 +152,12 @@ impl Config {
         cfg
     }
 
-    /// Reads `LARP_RECOMP`, `LARP_RECOMP_OCCLUSION` and `LARP_OCCLUSION_AVX512`
-    /// from the process environment. An unset master enables `occlusion` by
-    /// default (`LARP_OCCLUSION_AVX512=0`, `LARP_RECOMP_OCCLUSION=0`, or
-    /// `LARP_RECOMP=0` disables it).
+    /// Reads `LARP_RECOMP`, `LARP_RECOMP_OCCLUSION`, `LARP_OCCLUSION_AVX512`,
+    /// `LARP_RECOMP_SYNC` and `LARP_RECOMP_ALLOC` from the process
+    /// environment. An unset master enables every subsystem by default
+    /// (`LARP_OCCLUSION_AVX512=0`, `LARP_RECOMP_OCCLUSION=0`,
+    /// `LARP_RECOMP_SYNC=0`, `LARP_RECOMP_ALLOC=0`, or `LARP_RECOMP=0`
+    /// disables each; the master `0` disables all).
     pub fn from_env() -> Self {
         Self::from_vars(|k| std::env::var(k).ok())
     }
@@ -92,6 +169,12 @@ impl Config {
         }
         if let Some(v) = get("LARP_OCCLUSION_AVX512").as_deref().and_then(parse_bool) {
             cfg.occlusion = v;
+        }
+        if let Some(v) = get("LARP_RECOMP_SYNC").as_deref().and_then(parse_bool) {
+            cfg.sync = v;
+        }
+        if let Some(v) = get("LARP_RECOMP_ALLOC").as_deref().and_then(parse_bool) {
+            cfg.alloc = v;
         }
         cfg
     }
@@ -110,6 +193,10 @@ fn parse_bool(s: &str) -> Option<bool> {
 pub struct Applied {
     /// `CPreScanGraph` software occlusion functions replaced (out of 4).
     pub occlusion_replaced: usize,
+    /// Core concurrency/lock-free functions replaced.
+    pub sync_replaced: usize,
+    /// LCM bump allocator, cache/NT, and relative alignment functions replaced.
+    pub alloc_replaced: usize,
 }
 
 /// A target function in the title image to replace with a compiled Rust
@@ -290,6 +377,20 @@ fn target_tls_ready(offset: usize, title_index: Option<u32>) -> bool {
         occlusion::OCC_SETUP_AND_BIN_TRIANGLE_RVA,
         occlusion::OCC_RASTERIZE_SMALL_RVA,
         occlusion::OCC_RASTERIZE_LARGE_RVA,
+        alloc::ALIGN_DOWN_REL_RVA,
+        alloc::ALIGN_UP_REL_RVA,
+        alloc::FILL_BUFFER_NT_0XFF_RVA,
+        alloc::ZERO_BUFFER_1024_NT_RVA,
+        sync::NODE_SPIN_LOCK_RVA,
+        sync::NODE_SPIN_TRY_LOCK_RVA,
+        sync::CRIT_SECTION_UNLOCK_RVA,
+        sync::MPMC_PRIORITY_POP_RVA,
+        sync::MPMC_PRIORITY_PUSH_RVA,
+        sync::MPMC_DRAIN_QUEUE_RVA,
+        sync::MARK_STREAMING_BIT_RVA,
+        sync::MARK_STREAMING_RAW_RVA,
+        sync::RWLOCK_REL_WRITE_RVA,
+        sync::RWLOCK_REL_SHARED_DIRECT_RVA,
     ];
     title_index.is_some() || TLS_INDEPENDENT.contains(&offset)
 }
@@ -405,6 +506,10 @@ pub unsafe fn apply_with_config(base: usize, size: usize, cfg: Config) -> Applie
         tracing::warn!("surgical recomp: could not allocate executable stub pool near title image");
         return applied;
     };
+    // Initialize shared cross-module globals (`sync` CS locks, `alloc` TLS heap
+    // scopes) unconditionally so partial env-var configs never see zero bases.
+    sync::init_base(base);
+    alloc::init_base(base);
     if cfg.occlusion {
         // SAFETY: delegated to caller.
         let (replaced, isa) = unsafe { occlusion::apply(base, size, &mut pool) };
@@ -418,6 +523,29 @@ pub unsafe fn apply_with_config(base: usize, size: usize, cfg: Config) -> Applie
                 isa,
                 "surgical recomp [occlusion]: active (default on; LARP_OCCLUSION_AVX512=0 turns it off)"
             );
+        }
+    }
+    if cfg.sync {
+        // SAFETY: delegated to caller.
+        let replaced = unsafe { sync::apply(base, size, &mut pool) };
+        applied.sync_replaced = replaced;
+        if replaced > 0 {
+            println!(
+                "surgical recomp [sync]: {replaced} of {} lock/MPMC/RWLock/streaming-bit functions replaced in Rust (default on; LARP_RECOMP_SYNC=0 turns it off)",
+                sync::TARGET_RANGES.len()
+            );
+            tracing::info!(replaced, "surgical recomp [sync]: active");
+        }
+    }
+    if cfg.alloc {
+        // SAFETY: delegated to caller.
+        let replaced = unsafe { alloc::apply(base, size, &mut pool) };
+        applied.alloc_replaced = replaced;
+        if replaced > 0 {
+            println!(
+                "surgical recomp [alloc]: {replaced} of 14 LCM-bump, cache/NT, and TLS-alloc functions replaced in Rust (default on; LARP_RECOMP_ALLOC=0 turns it off)"
+            );
+            tracing::info!(replaced, "surgical recomp [alloc]: active");
         }
     }
     applied
@@ -437,14 +565,57 @@ mod tests {
                     .map(|(_, v)| (*v).to_owned())
             })
         };
-        let only_occ = Config { occlusion: true };
-        let all_off = Config { occlusion: false };
-        assert_eq!(vars(&[]), only_occ);
-        assert!(vars(&[]).occlusion);
+        let only_occ = Config {
+            occlusion: true,
+            sync: false,
+            alloc: false,
+        };
+        let only_sync = Config {
+            occlusion: false,
+            sync: true,
+            alloc: false,
+        };
+        let only_alloc = Config {
+            occlusion: false,
+            sync: false,
+            alloc: true,
+        };
+        let all_off = Config {
+            occlusion: false,
+            sync: false,
+            alloc: false,
+        };
+        let all_on = Config::default();
+        assert_eq!(vars(&[]), all_on);
         assert!(vars(&[]).any());
-        assert_eq!(vars(&[("LARP_OCCLUSION_AVX512", "0")]), all_off);
-        assert!(!vars(&[("LARP_OCCLUSION_AVX512", "0")]).any());
-        assert_eq!(vars(&[("LARP_RECOMP_OCCLUSION", "0")]), all_off);
+        assert_eq!(
+            vars(&[("LARP_OCCLUSION_AVX512", "0")]),
+            Config {
+                occlusion: false,
+                ..all_on
+            }
+        );
+        assert_eq!(
+            vars(&[("LARP_RECOMP_OCCLUSION", "0")]),
+            Config {
+                occlusion: false,
+                ..all_on
+            }
+        );
+        assert_eq!(
+            vars(&[("LARP_RECOMP_SYNC", "0")]),
+            Config {
+                sync: false,
+                ..all_on
+            }
+        );
+        assert_eq!(
+            vars(&[("LARP_RECOMP_ALLOC", "0")]),
+            Config {
+                alloc: false,
+                ..all_on
+            }
+        );
         for off_val in ["0", "off", "false", "none"] {
             assert_eq!(
                 vars(&[("LARP_RECOMP", off_val)]),
@@ -452,6 +623,7 @@ mod tests {
                 "LARP_RECOMP={off_val}"
             );
         }
+        assert!(!vars(&[("LARP_RECOMP", "0")]).any());
         assert_eq!(
             vars(&[("LARP_RECOMP", "0"), ("LARP_OCCLUSION_AVX512", "1")]),
             only_occ
@@ -463,12 +635,21 @@ mod tests {
         assert!(vars(&[("LARP_RECOMP", "1")]).occlusion);
         assert_eq!(vars(&[("LARP_RECOMP", "occlusion")]), only_occ);
         assert_eq!(vars(&[("LARP_RECOMP", "occ")]), only_occ);
+        assert_eq!(vars(&[("LARP_RECOMP", "sync")]), only_sync);
+        assert_eq!(vars(&[("LARP_RECOMP", "locks")]), only_sync);
+        assert_eq!(vars(&[("LARP_RECOMP", "alloc")]), only_alloc);
+        assert_eq!(vars(&[("LARP_RECOMP", "lcm")]), only_alloc);
+        assert_eq!(
+            vars(&[("LARP_RECOMP", "sync,alloc")]),
+            Config {
+                occlusion: false,
+                sync: true,
+                alloc: true
+            }
+        );
         assert!(!vars(&[("LARP_RECOMP", "1"), ("LARP_OCCLUSION_AVX512", "0")]).occlusion);
         assert!(!vars(&[("LARP_RECOMP", "1"), ("LARP_RECOMP_OCCLUSION", "0")]).occlusion);
-        assert_eq!(
-            vars(&[("LARP_RECOMP", "occlusion"), ("LARP_OCCLUSION_AVX512", "0")]),
-            all_off
-        );
+        assert!(!vars(&[("LARP_RECOMP", "occlusion"), ("LARP_OCCLUSION_AVX512", "0")]).any());
     }
 
     #[test]
