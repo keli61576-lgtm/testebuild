@@ -62,6 +62,7 @@ const SOURCES: &[&str] = &[
     "emit/meshcounts.rs",
     "emit/meshexact.rs",
     "emit/mod.rs",
+    "emit/postfx.rs",
     "emit/rect.rs",
     "emit/sampler.rs",
     "emit/shader.rs",
@@ -209,6 +210,7 @@ const AUX_SOURCES: &[&str] = &[
     "emit/sites/local.rs",
     "emit/user_zero_rows_tests.rs",
     "emit/validator.rs",
+    "emit/widen_tests.rs",
     "ir/tests.rs",
 ];
 

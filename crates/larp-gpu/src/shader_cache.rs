@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_pipeline::{Cache, Converter};
-use larp_shader::emit::{HostShader, StaticSampler, Strips, UserData};
+use larp_shader::emit::{HostShader, PromoCbv, StaticSampler, Strips, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
@@ -469,7 +469,7 @@ fn cached(
     (converter.translate)(container)
 }
 
-const MAGIC: &[u8; 4] = b"VSH1";
+const MAGIC: &[u8; 4] = b"VSH4";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -515,7 +515,13 @@ fn encode(s: &HostShader) -> Vec<u8> {
     out.extend(&s.dxil);
     word(&mut out, s.user_data.len() as u32);
     for u in &s.user_data {
-        for v in [u.index, u32::from(u.slot), root_code(u.root), u.dword] {
+        for v in [
+            u.index,
+            u32::from(u.slot),
+            root_code(u.root),
+            u.dword,
+            u.sparse,
+        ] {
             word(&mut out, v);
         }
     }
@@ -580,6 +586,38 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, s.flat_tables.len() as u32);
+    for &(slot, min_entries) in &s.flat_tables {
+        word(&mut out, u32::from(slot));
+        word(&mut out, min_entries);
+    }
+    word(&mut out, s.promo_cbvs.len() as u32);
+    for c in &s.promo_cbvs {
+        word(&mut out, u32::from(c.reg));
+        word(&mut out, u32::from(c.table_slot));
+        word(&mut out, u32::from(c.entry_idx));
+        word(&mut out, c.max_bytes);
+    }
+    word(&mut out, s.static_views.len() as u32);
+    for sv in &s.static_views {
+        word(&mut out, u32::from(sv.reg));
+        word(&mut out, u32::from(sv.table_slot));
+        word(&mut out, u32::from(sv.entry_idx));
+        word(&mut out, u32::from(sv.uav));
+        word(&mut out, u32::from(sv.shape));
+        word(&mut out, u32::from(sv.comp_ty));
+        word(&mut out, u32::from(sv.comp_count));
+    }
+    word(&mut out, u32::from(s.global_sampler_regs));
+    let stores = &s.store_provenance;
+    word(&mut out, u32::from(stores.store_flags));
+    word(&mut out, u32::from(stores.accesses_resources));
+    word(&mut out, stores.written_table_uavs.len() as u32);
+    for &(slot, offset, kind) in &stores.written_table_uavs {
+        word(&mut out, u32::from(slot));
+        word(&mut out, offset);
+        word(&mut out, kind as u32);
+    }
     out
 }
 
@@ -613,6 +651,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
             slot: u8::try_from(r.word()?).ok()?,
             root: root_type(r.word()?),
             dword: r.word()?,
+            sparse: r.word()?,
         });
     }
     let n = r.word()? as usize;
@@ -665,12 +704,101 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
-    r.0.is_empty().then_some(HostShader {
+    let n = r.word()? as usize;
+    let mut flat_tables = Vec::with_capacity(n.min(64));
+    for _ in 0..n {
+        flat_tables.push((u8::try_from(r.word()?).ok()?, r.word()?));
+    }
+    let n = r.word()? as usize;
+    let mut promo_cbvs = Vec::with_capacity(n.min(16));
+    for _ in 0..n {
+        promo_cbvs.push(PromoCbv {
+            reg: u8::try_from(r.word()?).ok()?,
+            table_slot: u8::try_from(r.word()?).ok()?,
+            entry_idx: u16::try_from(r.word()?).ok()?,
+            max_bytes: r.word()?,
+        });
+    }
+    let n = r.word()? as usize;
+    if n > larp_shader::emit::MAX_STATIC_SRVS_MAX + larp_shader::emit::MAX_STATIC_UAVS {
+        return None;
+    }
+    let mut static_views = Vec::with_capacity(n);
+    let mut seen_srv = 0u64;
+    let mut seen_uav = 0u64;
+    for _ in 0..n {
+        let reg = u8::try_from(r.word()?).ok()?;
+        let table_slot = u8::try_from(r.word()?).ok()?;
+        let entry_idx = u16::try_from(r.word()?).ok()?;
+        let uav = match r.word()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let cap = if uav {
+            larp_shader::emit::MAX_STATIC_UAVS
+        } else {
+            larp_shader::emit::MAX_STATIC_SRVS_MAX
+        };
+        if usize::from(reg) >= cap {
+            return None;
+        }
+        let seen = if uav { &mut seen_uav } else { &mut seen_srv };
+        let bit = 1u64 << reg;
+        if *seen & bit != 0 {
+            return None;
+        }
+        *seen |= bit;
+        static_views.push(larp_shader::emit::StaticView {
+            reg,
+            table_slot,
+            entry_idx,
+            uav,
+            shape: u8::try_from(r.word()?).ok()?,
+            comp_ty: u8::try_from(r.word()?).ok()?,
+            comp_count: u8::try_from(r.word()?).ok()?,
+        });
+    }
+    let global_sampler_regs = match r.word()? {
+        0 => false,
+        1 if static_samplers.iter().all(|s| s.title_index().is_some()) => true,
+        _ => return None,
+    };
+    use larp_shader::emit::{StoreKind, StoreProvenance};
+    let store_flags = u16::try_from(r.word()?).ok().filter(|f| f & !StoreProvenance::ALL_FLAGS == 0)?;
+    let accesses_resources = match r.word()? {
+        0 if store_flags == 0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let n = r.word()? as usize;
+    let mut written_table_uavs = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        let slot = u8::try_from(r.word()?).ok()?;
+        let offset = r.word()?;
+        let (kind, flag) = match r.word()? {
+            0 => (StoreKind::Buffer, StoreProvenance::STORES_FIXED_TABLE_BUF),
+            1 => (StoreKind::Image, StoreProvenance::STORES_FIXED_TABLE_IMG),
+            _ => return None,
+        };
+        let place = (slot, offset, kind);
+        if store_flags & flag == 0 || written_table_uavs.last().is_some_and(|last| *last >= place) {
+            return None;
+        }
+        written_table_uavs.push(place);
+    }
+    let shader = HostShader {
+        store_provenance: StoreProvenance {
+            store_flags,
+            accesses_resources,
+            written_table_uavs,
+        },
         stage,
         dxil,
         user_data,
         samplers,
         static_samplers,
+        global_sampler_regs,
         root_cbvs,
         root_srvs,
         root_uavs,
@@ -680,7 +808,17 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
-    })
+        flat_tables,
+        promo_cbvs,
+        static_views,
+    };
+    (r.0.is_empty() && numbered_as_its_dxil(&shader)).then_some(shader)
+}
+
+fn numbered_as_its_dxil(shader: &HostShader) -> bool {
+    let expected = shader.declared_samplers().into_iter().map(|(reg, _)| reg);
+    crate::shader_replace::sampler_registers(&shader.dxil)
+        .is_some_and(|declared| expected.eq(declared))
 }
 
 #[cfg(test)]

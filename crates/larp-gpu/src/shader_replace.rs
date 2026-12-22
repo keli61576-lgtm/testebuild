@@ -597,6 +597,16 @@ fn bindings(c: &Container) -> Result<Vec<Binding>, String> {
         .collect()
 }
 
+pub(crate) fn sampler_registers(dxil: &[u8]) -> Option<Vec<u32>> {
+    let container = Container::parse(dxil).ok()?;
+    bindings(&container)
+        .ok()?
+        .iter()
+        .filter(|b| b.kind == 1)
+        .map(|b| (b.space == SAMPLER_SPACE && b.lower == b.upper).then_some(b.lower))
+        .collect()
+}
+
 /// Whether the host's root signature declares register `register` of
 /// binding `b`'s kind for a stage translated as `host`
 /// (`pipeline::host::HostPipeline::new`): user data as root constants at
@@ -691,8 +701,19 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
                 ));
             }
         } else {
-            let index = with.user_data.iter().map(|u| u.index + 1).max().unwrap_or(0);
-            with.user_data.push(UserData { index, slot: v.slot, root, dword: v.dword });
+            let index = with
+                .user_data
+                .iter()
+                .map(|u| u.index + 1)
+                .max()
+                .unwrap_or(0);
+            with.user_data.push(UserData {
+                index,
+                slot: v.slot,
+                root,
+                dword: v.dword,
+                sparse: index,
+            });
         }
         let slot = SLOT_RTAS + v.k;
         if !with.root_srvs.contains(&slot) {
@@ -851,15 +872,20 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),
+        global_sampler_regs: false,
         root_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
+        store_provenance: Default::default(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),
         half_accesses: 0,
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
+        static_views: Vec::new(),
     };
     for p in &native.layout {
         match p.root {
@@ -867,7 +893,13 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
                 for dword in 0..p.sgprs.max(1) {
                     let index = u32::from(p.user_data) + dword;
                     if !host.user_data.iter().any(|u| u.index == index) {
-                        host.user_data.push(UserData { index, slot: p.slot, root: p.root, dword });
+                        host.user_data.push(UserData {
+                            index,
+                            slot: p.slot,
+                            root: p.root,
+                            dword,
+                            sparse: index,
+                        });
                     }
                 }
             }
@@ -906,7 +938,13 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         if host.user_data.iter().any(|u| u.index == index) {
             return refuse(format!("user-data dword {index} is the layout's and the group base's"));
         }
-        host.user_data.push(UserData { index, slot: 0, root: RootType::Other(USER_GROUP_BASE), dword: 0 });
+        host.user_data.push(UserData {
+            index,
+            slot: 0,
+            root: RootType::Other(USER_GROUP_BASE),
+            dword: 0,
+            sparse: index,
+        });
     }
     for &(words, compare) in &f.samplers {
         let mut s = StaticSampler::from_words(words);
