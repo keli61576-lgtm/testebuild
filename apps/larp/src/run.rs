@@ -291,6 +291,19 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
+    // Surgical recompilation of the title's software occlusion (CPreScanGraph,
+    // AVX-512 with AVX2+FMA fallback): same startup window as the host hooks,
+    // before any title thread runs (`LARP_RECOMP=0` or
+    // `LARP_OCCLUSION_AVX512=0` disables; prologues are verified first and a
+    // differing build is left untouched).
+    #[cfg(windows)]
+    // SAFETY: the title image stays mapped and no title thread runs yet.
+    unsafe {
+        let applied = larp_recomp::apply_asked(image.base(), image.info().size_of_image as usize);
+        if applied.occlusion_replaced == 0 {
+            tracing::info!("surgical recomp [occlusion]: no function replaced");
+        }
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
