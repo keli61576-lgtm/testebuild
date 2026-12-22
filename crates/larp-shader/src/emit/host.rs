@@ -12,22 +12,20 @@ use super::HostShader;
 use super::container::SigElement;
 use crate::dxbc::{Container, FourCC};
 
-/// A host device for the checks. One is shared by every thread of a batch
-/// (`larp` `translate`): `ID3D12Device` is `Send` and `Sync` in the
-/// `windows` crate and D3D12 devices are free-threaded, pipeline and root
-/// signature creation included. The one thing the threads share beyond
-/// that is the debug layer's message queue, with `LARP_D3D12_DEBUG` only:
-/// `Host::explained` reads and clears it, so two compute pipelines
-/// refused at once can carry each other's messages, or none.
 pub struct Host {
     pub device: ID3D12Device,
 }
+
+/// Serialises GPU/WARP shader tests across modules (concurrent WARP devices
+/// can crash the test process).
+#[cfg(test)]
+pub(crate) static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the stage declares that a pipeline must match.
 fn sig(dxil: &[u8], fourcc: FourCC) -> Result<Vec<SigElement>, String> {
     let c = Container::parse(dxil).map_err(|e| e.to_string())?;
     match c.part(fourcc) {
-        Some(p) => super::signature(p.data).map_err(|e| e.to_string()),
+        Some(p) => super::host_signature(p.data).map_err(|e| e.to_string()),
         None => Ok(Vec::new()),
     }
 }
@@ -41,11 +39,29 @@ fn format(e: &SigElement) -> DXGI_FORMAT {
             DXGI_FORMAT_R32G32B32_FLOAT,
             DXGI_FORMAT_R32G32B32A32_FLOAT,
         ][i],
+        8 => [
+            DXGI_FORMAT_R16_FLOAT,
+            DXGI_FORMAT_R16G16_FLOAT,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ][i],
         4 => [
             DXGI_FORMAT_R32_SINT,
             DXGI_FORMAT_R32G32_SINT,
             DXGI_FORMAT_R32G32B32_SINT,
             DXGI_FORMAT_R32G32B32A32_SINT,
+        ][i],
+        2 => [
+            DXGI_FORMAT_R16_SINT,
+            DXGI_FORMAT_R16G16_SINT,
+            DXGI_FORMAT_R16G16B16A16_SINT,
+            DXGI_FORMAT_R16G16B16A16_SINT,
+        ][i],
+        3 => [
+            DXGI_FORMAT_R16_UINT,
+            DXGI_FORMAT_R16G16_UINT,
+            DXGI_FORMAT_R16G16B16A16_UINT,
+            DXGI_FORMAT_R16G16B16A16_UINT,
         ][i],
         _ => [
             DXGI_FORMAT_R32_UINT,
@@ -98,9 +114,11 @@ impl Host {
                 if let Some(made) = &device {
                     let factory: IDXGIFactory4 =
                         CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(err)?;
-                    if let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
+                    if let Ok(adapter) =
+                        factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
                         && let Ok(desc) = adapter.GetDesc1()
-                        && (desc.Flags & 2 != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
+                        && (desc.Flags & 2 != 0
+                            || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
                     {
                         return Err("the default device is the software adapter".to_owned());
                     }
@@ -147,6 +165,7 @@ impl Host {
         &self,
         stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
     ) -> Result<ID3D12RootSignature, String> {
+        let mut static_view_ranges: Vec<[D3D12_DESCRIPTOR_RANGE1; 2]> = Vec::new();
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = stages
             .iter()
             .map(|&(s, vis)| D3D12_ROOT_PARAMETER1 {
@@ -189,27 +208,82 @@ impl Host {
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             });
         }
-        let mut samplers = Vec::new();
         for &(s, vis) in stages {
-            for (n, d) in s.static_samplers.iter().enumerate() {
-                let [u, v, w] = d.address.map(|a| D3D12_TEXTURE_ADDRESS_MODE(a as i32));
-                samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(d.filter as i32),
-                    AddressU: u,
-                    AddressV: v,
-                    AddressW: w,
-                    MipLODBias: d.mip_lod_bias,
-                    MaxAnisotropy: d.max_anisotropy,
-                    ComparisonFunc: D3D12_COMPARISON_FUNC(d.comparison as i32),
-                    BorderColor: D3D12_STATIC_BORDER_COLOR(d.border as i32),
-                    MinLOD: d.min_lod,
-                    MaxLOD: d.max_lod,
-                    ShaderRegister: n as u32,
-                    RegisterSpace: super::SAMPLER_SPACE,
+            for &(slot, _) in &s.flat_tables {
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(slot),
+                            RegisterSpace: super::FLAT_TABLE_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+                        },
+                    },
+                    ShaderVisibility: vis,
+                });
+            }
+            for &cbv in &s.promo_cbvs {
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(cbv.reg),
+                            RegisterSpace: super::PROMO_CBV_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: vis,
+                });
+            }
+            if !s.static_views.is_empty() {
+                let srv_cap = if vis == D3D12_SHADER_VISIBILITY_PIXEL {
+                    super::MAX_STATIC_SRVS_PS as u32
+                } else {
+                    super::MAX_STATIC_SRVS_CS as u32
+                };
+                static_view_ranges.push([
+                    D3D12_DESCRIPTOR_RANGE1 {
+                        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                        NumDescriptors: srv_cap,
+                        BaseShaderRegister: 0,
+                        RegisterSpace: super::STATIC_VIEW_SPACE,
+                        Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                            | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                        OffsetInDescriptorsFromTableStart: 0,
+                    },
+                    D3D12_DESCRIPTOR_RANGE1 {
+                        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                        NumDescriptors: super::MAX_STATIC_UAVS as u32,
+                        BaseShaderRegister: 0,
+                        RegisterSpace: super::STATIC_VIEW_SPACE,
+                        Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                            | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                        OffsetInDescriptorsFromTableStart: srv_cap,
+                    },
+                ]);
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
+                            NumDescriptorRanges: 2,
+                            pDescriptorRanges: std::ptr::null(),
+                        },
+                    },
                     ShaderVisibility: vis,
                 });
             }
         }
+        let mut sv_idx = 0usize;
+        for param in &mut params {
+            if param.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE
+                && unsafe { param.Anonymous.DescriptorTable.pDescriptorRanges.is_null() }
+            {
+                param.Anonymous.DescriptorTable.pDescriptorRanges =
+                    static_view_ranges[sv_idx].as_ptr();
+                sv_idx += 1;
+            }
+        }
+        let samplers = static_samplers(stages);
         let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
             Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
             Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
@@ -235,7 +309,8 @@ impl Host {
                 blob.GetBufferPointer().cast::<u8>(),
                 blob.GetBufferSize(),
             );
-            let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).map_err(err)?;
+            let root: ID3D12RootSignature =
+                self.device.CreateRootSignature(0, bytes).map_err(err)?;
             Ok(root)
         }
     }
@@ -286,7 +361,10 @@ impl Host {
                 let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
                 if queue.GetMessage(i, Some(message), &mut len).is_ok() {
                     let m = &*message;
-                    let bytes = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength.saturating_sub(1));
+                    let bytes = std::slice::from_raw_parts(
+                        m.pDescription,
+                        m.DescriptionByteLength.saturating_sub(1),
+                    );
                     text.push_str(" | ");
                     text.push_str(&String::from_utf8_lossy(bytes));
                 }
@@ -501,6 +579,33 @@ impl Host {
     }
 }
 
+pub fn static_samplers(
+    stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
+) -> Vec<D3D12_STATIC_SAMPLER_DESC> {
+    let mut samplers = Vec::new();
+    for &(s, vis) in stages {
+        for (register, d) in s.declared_samplers() {
+            let [u, v, w] = d.address.map(|a| D3D12_TEXTURE_ADDRESS_MODE(a as i32));
+            samplers.push(D3D12_STATIC_SAMPLER_DESC {
+                Filter: D3D12_FILTER(d.filter as i32),
+                AddressU: u,
+                AddressV: v,
+                AddressW: w,
+                MipLODBias: d.mip_lod_bias,
+                MaxAnisotropy: d.max_anisotropy,
+                ComparisonFunc: D3D12_COMPARISON_FUNC(d.comparison as i32),
+                BorderColor: D3D12_STATIC_BORDER_COLOR(d.border as i32),
+                MinLOD: d.min_lod,
+                MaxLOD: d.max_lod,
+                ShaderRegister: register,
+                RegisterSpace: super::SAMPLER_SPACE,
+                ShaderVisibility: vis,
+            });
+        }
+    }
+    samplers
+}
+
 /// A vertex shader that feeds `ps`'s inputs (zeros) and a position.
 pub fn stub_vs(ps: &HostShader) -> Result<HostShader, String> {
     let inputs = sig(&ps.dxil, FourCC::ISG1)?;
@@ -554,10 +659,11 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
     let b = s.entry;
     for (id, e) in outputs.iter().enumerate() {
         for col in 0..e.cols {
-            let (suffix, zero) = if e.comp == 9 {
-                (".f32", s.m.f32(0))
-            } else {
-                (".i32", s.m.i32(0))
+            let (suffix, zero) = match e.comp {
+                9 => (".f32", s.m.f32(0)),
+                8 => (".f16", s.m.f16(0)),
+                2 | 3 => (".i16", s.m.i16(0)),
+                _ => (".i32", s.m.i32(0)),
             };
             let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(col), zero];
             s.op(
@@ -588,14 +694,19 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),
+        global_sampler_regs: false,
         root_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
+        store_provenance: super::StoreProvenance::no_stores(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),
         half_accesses: 0,
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
+        static_views: Vec::new(),
     }
 }

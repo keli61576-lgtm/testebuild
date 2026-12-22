@@ -589,7 +589,10 @@ impl Instruction {
                     }
                 }
                 let vdst = w0 & 0xFF;
-                v.dst = Some(if compare {
+                // GFX10 compares into EXEC write EXEC alone, whatever SDST holds (#2068).
+                v.dst = Some(if name.starts_with("v_cmpx") {
+                    scalar(EXEC, lanes)
+                } else if compare {
                     scalar(vdst as u8, lanes)
                 } else {
                     valu_dst(name, vdst, dst_n)
@@ -738,9 +741,13 @@ pub(super) fn valu_dwords(name: &str) -> (u8, [u8; 3]) {
         "v_frexp_exp_i32_f64" => (1, [2; 3]),
         _ => {
             let mut parts = name.split('_');
-            if let (Some(_), Some("cvt"), Some(dst), Some(src), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-            {
+            if let (Some(_), Some("cvt"), Some(dst), Some(src), None) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) {
                 return (type_dwords(dst), [type_dwords(src); 3]);
             }
             let n = type_dwords(name.rsplit('_').next().unwrap_or(""));
@@ -787,6 +794,13 @@ fn image_addr_dwords(name: &str, dim: u8, a16: bool) -> u8 {
         (4, 2),
     ];
     let (coords, grads) = DIMS[usize::from(dim & 7)];
+    // LOD queries use spatial coordinates only. Drop the array slice
+    // before packing a16 pairs or deciding how many NSA registers to read.
+    let coords = if name == "image_get_lod" && matches!(dim & 7, 4 | 5) {
+        coords - 1
+    } else {
+        coords
+    };
     match name {
         "image_bvh_intersect_ray" => return if a16 { 8 } else { 11 },
         "image_bvh64_intersect_ray" => return if a16 { 9 } else { 12 },
