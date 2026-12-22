@@ -999,7 +999,8 @@ pub struct UserData {
 
 /// Whether graphics translations pack the user-data dwords they read from
 /// dword 0 up in the order they first load them (`LARP_SHADER_DENSE_USER_DATA`,
-/// default ON; `0` keeps every dword at its [`UserData::sparse`] place).
+/// default OFF while the host's root signature is built from [`UserData::index`];
+/// `1` packs every dword from dword 0 up).
 pub fn dense_user_data() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1007,14 +1008,14 @@ pub fn dense_user_data() -> bool {
     })
 }
 
-/// [`dense_user_data`] for a raw `LARP_SHADER_DENSE_USER_DATA` value: on unless it is `0`, `false`, `off` or `no`.
+/// [`dense_user_data`] for a raw `LARP_SHADER_DENSE_USER_DATA` value: on only if it is `1`, `true`, `on` or `yes`.
 pub fn dense_user_data_in(raw: Option<&std::ffi::OsStr>) -> bool {
-    !raw.and_then(std::ffi::OsStr::to_str).is_some_and(|v| {
+    raw.and_then(std::ffi::OsStr::to_str).is_some_and(|v| {
         let v = v.trim();
-        v == "0"
-            || v.eq_ignore_ascii_case("false")
-            || v.eq_ignore_ascii_case("off")
-            || v.eq_ignore_ascii_case("no")
+        v == "1"
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("yes")
     })
 }
 
@@ -3132,12 +3133,14 @@ pub fn with_e3_load_vec_wide<R>(on: bool, f: impl FnOnce() -> R) -> R {
 }
 
 /// Epoch-3 Lever #3: Graphics-stage (`PS`/`MS`/`VS`) `space3` flat-table `ULDC`.
+/// Default OFF while the host's root signature is built from the descriptor
+/// tables alone; `LARP_GFX_ULDC_S3=1` turns it on.
 pub fn e3_gfx_uldc_s3_enabled() -> bool {
     if let Some(v) = E3_GFX_ULDC_S3_OVR.with(|o| o.get()) {
         return v;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_env_or_opt_flag("LARP_GFX_ULDC_S3", "E3-GFX-ULDC-S3", true))
+    *ON.get_or_init(|| parse_env_or_opt_flag("LARP_GFX_ULDC_S3", "E3-GFX-ULDC-S3", false))
 }
 
 pub fn with_e3_gfx_uldc_s3<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -3708,12 +3711,12 @@ pub fn static_view_promo_enabled() -> bool {
     }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        !std::env::var("LARP_STATIC_VIEW_PROMO")
+        std::env::var("LARP_STATIC_VIEW_PROMO")
             .ok()
             .is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
-                    "0" | "off" | "false" | "no"
+                    "1" | "on" | "true" | "yes"
                 )
             })
     })
@@ -3731,10 +3734,10 @@ pub fn ps_space4_enabled() -> bool {
     }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        !std::env::var("LARP_PS_SPACE4").ok().is_some_and(|v| {
+        std::env::var("LARP_PS_SPACE4").ok().is_some_and(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),
-                "0" | "off" | "false" | "no"
+                "1" | "on" | "true" | "yes"
             )
         })
     })
@@ -3956,13 +3959,13 @@ mod dense_user_data_tests {
     }
 
     #[test]
-    fn dense_user_data_is_on_unless_switched_off() {
+    fn dense_user_data_is_off_unless_switched_on() {
         let read = |v: &str| dense_user_data_in(Some(std::ffi::OsStr::new(v)));
-        assert!(dense_user_data_in(None));
-        for on in ["1", "", "on", "true", "yes", " 1 "] {
+        assert!(!dense_user_data_in(None));
+        for on in ["1", "on", "true", "yes", " 1 "] {
             assert!(read(on), "{on:?}");
         }
-        for off in ["0", "false", "OFF", "no", " 0 "] {
+        for off in ["0", "false", "OFF", "no", "", " 0 "] {
             assert!(!read(off), "{off:?}");
         }
     }

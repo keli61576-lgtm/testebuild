@@ -317,7 +317,7 @@ fn normalize_switch_value(
         "LARP_W32_PRESSURE_V2" => {
             parse_env_or_opt_effective(&raw, opt_active, "W32-PRESSURE-V2", true)
         }
-        "LARP_GFX_ULDC_S3" => parse_env_or_opt_effective(&raw, opt_active, "E3-GFX-ULDC-S3", true),
+        "LARP_GFX_ULDC_S3" => parse_env_or_opt_effective(&raw, opt_active, "E3-GFX-ULDC-S3", false),
         // `parse_env_or_opt_flag` switches (default OFF).
         "LARP_E3_LOAD_VEC_WIDE" => {
             parse_env_or_opt_effective(&raw, opt_active, "E3-LOAD-VEC-WIDE", false)
