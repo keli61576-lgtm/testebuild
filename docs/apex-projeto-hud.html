@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>APEX // Centro de Operação</title>
+  <style>
+    :root {
+      --bg: #050a12;
+      --bg-deep: #03070d;
+      --panel: rgba(10, 22, 36, .88);
+      --panel-solid: #0a1624;
+      --line: rgba(117, 206, 255, .18);
+      --line-strong: rgba(117, 206, 255, .42);
+      --text: #dcecf7;
+      --muted: #83a0b5;
+      --cyan: #65e6ff;
+      --blue: #4b9fff;
+      --amber: #ffc56e;
+      --red: #ff7c88;
+      --green: #79f2c0;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 78% 8%, rgba(40, 145, 255, .13), transparent 30rem),
+        radial-gradient(circle at 8% 48%, rgba(40, 220, 255, .06), transparent 28rem),
+        linear-gradient(135deg, var(--bg-deep), var(--bg) 52%, #07111d);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(101, 230, 255, .035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(101, 230, 255, .035) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: linear-gradient(to bottom, black, transparent 90%);
+    }
+    body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      pointer-events: none;
+      opacity: .12;
+      background: repeating-linear-gradient(to bottom, transparent 0, transparent 3px, rgba(101, 230, 255, .08) 4px);
+    }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .skip-link {
+      position: fixed;
+      top: -100px;
+      left: 1rem;
+      z-index: 100;
+      padding: .7rem 1rem;
+      background: var(--cyan);
+      color: var(--bg);
+    }
+    .skip-link:focus { top: 1rem; }
+    .shell { width: min(1480px, calc(100% - 48px)); margin: 0 auto; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      border-bottom: 1px solid var(--line);
+      background: rgba(4, 10, 18, .88);
+      backdrop-filter: blur(18px);
+    }
+    .topbar-inner {
+      min-height: 76px;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line-strong);
+      background: rgba(101, 230, 255, .06);
+      clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+    }
+    .brand-mark svg { width: 23px; height: 23px; }
+    .brand-name { font: 700 .82rem/1.1 var(--mono); letter-spacing: .16em; }
+    .brand-sub { margin-top: 5px; color: var(--muted); font: .62rem/1 var(--mono); letter-spacing: .12em; }
+    .nav { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+    .nav button {
+      border: 0;
+      border-bottom: 1px solid transparent;
+      padding: 10px 12px;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+      font: 600 .68rem/1 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      transition: color .2s, border-color .2s, background .2s;
+    }
+    .nav button:hover, .nav button.active { color: var(--cyan); border-bottom-color: var(--cyan); background: rgba(101, 230, 255, .05); }
+    .system-state { display: flex; align-items: center; gap: 8px; color: var(--green); font: .62rem/1 var(--mono); letter-spacing: .08em; white-space: nowrap; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 14px var(--green); animation: pulse 2.4s ease-in-out infinite; }
+    main { padding: 54px 0 80px; }
+    section { scroll-margin-top: 104px; margin-bottom: 92px; }
+    .hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(380px, .95fr); gap: 48px; align-items: center; min-height: 620px; }
+    .eyebrow { display: flex; align-items: center; gap: 10px; color: var(--cyan); font: .67rem/1.2 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; width: 28px; height: 1px; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { max-width: 760px; margin: 20px 0 22px; font-size: clamp(2.7rem, 6vw, 5.7rem); line-height: .98; letter-spacing: -.065em; font-weight: 750; }
+    h1 span { color: transparent; -webkit-text-stroke: 1px var(--cyan); text-shadow: 0 0 28px rgba(101, 230, 255, .16); }
+    h2 { margin: 12px 0 14px; font-size: clamp(1.8rem, 3vw, 3rem); line-height: 1.08; letter-spacing: -.045em; }
+    h3 { margin-bottom: 8px; font-size: 1rem; letter-spacing: -.01em; }
+    .lead { max-width: 680px; color: var(--muted); font-size: 1.02rem; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+    .btn {
+      position: relative;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 0 18px;
+      border: 1px solid var(--line-strong);
+      background: rgba(101, 230, 255, .06);
+      color: var(--cyan);
+      cursor: pointer;
+      font: 700 .69rem/1 var(--mono);
+      letter-spacing: .09em;
+      text-transform: uppercase;
+      clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+      transition: background .2s, color .2s, transform .2s, box-shadow .2s;
+    }
+    .btn:hover { background: var(--cyan); color: var(--bg); box-shadow: 0 0 28px rgba(101, 230, 255, .22); transform: translateY(-2px); }
+    .btn.secondary { border-color: var(--line); color: var(--text); background: rgba(255, 255, 255, .025); }
+    .btn.secondary:hover { border-color: var(--cyan); color: var(--cyan); background: rgba(101, 230, 255, .08); }
+    .hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 34px; }
+    .tag, .status-badge {
+      display: inline-flex;
+      align-items: center;
+      min-height: 25px;
+      padding: 4px 9px;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      background: rgba(5, 15, 26, .6);
+      font: .61rem/1.2 var(--mono);
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .tag.accent, .status-badge.warn { color: var(--amber); border-color: rgba(255, 197, 110, .35); }
+    .status-badge.ok { color: var(--green); border-color: rgba(121, 242, 192, .35); }
+    .status-badge.bad { color: var(--red); border-color: rgba(255, 124, 136, .35); }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 42px; }
+    .metric { padding: 16px; border-top: 1px solid var(--line-strong); background: linear-gradient(135deg, rgba(101, 230, 255, .055), transparent); }
+    .metric strong { display: block; color: var(--text); font: 700 1.35rem/1.1 var(--mono); }
+    .metric span { display: block; margin-top: 7px; color: var(--muted); font: .62rem/1.3 var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+    .panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background: linear-gradient(145deg, rgba(13, 29, 46, .92), rgba(6, 15, 26, .88));
+      box-shadow: 0 20px 70px rgba(0, 0, 0, .18);
+    }
+    .panel::before, .panel::after { content: ""; position: absolute; width: 18px; height: 18px; pointer-events: none; }
+    .panel::before { top: -1px; left: -1px; border-top: 2px solid var(--cyan); border-left: 2px solid var(--cyan); }
+    .panel::after { right: -1px; bottom: -1px; border-right: 2px solid var(--cyan); border-bottom: 2px solid var(--cyan); }
+    .motor-panel { padding: 20px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    .panel-title { color: var(--cyan); font: .66rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    .panel-code { color: var(--muted); font: .59rem/1.2 var(--mono); }
+    .motor-stage { position: relative; min-height: 340px; display: grid; place-items: center; overflow: hidden; }
+    .motor-stage::before { content: ""; position: absolute; width: 280px; height: 280px; border: 1px solid rgba(101, 230, 255, .1); border-radius: 50%; box-shadow: 0 0 0 28px rgba(101, 230, 255, .025), 0 0 0 58px rgba(101, 230, 255, .018); }
+    .motor-stage::after { content: "REF / MOTOR DE PROCESSOS"; position: absolute; left: 4px; bottom: 8px; color: rgba(131, 160, 181, .65); font: .56rem/1 var(--mono); letter-spacing: .12em; }
+    .motor-svg { position: relative; z-index: 1; width: 100%; max-height: 330px; overflow: visible; }
+    .motor-svg text { font-family: var(--mono); }
+    .motor-part { cursor: pointer; outline: none; transition: filter .2s, opacity .2s; }
+    .motor-part:hover, .motor-part:focus, .motor-part.active { filter: drop-shadow(0 0 8px rgba(101, 230, 255, .85)); }
+    .motor-part.active .part-shape { stroke: var(--cyan); stroke-width: 2.5; }
+    .part-shape { transition: stroke .2s, fill .2s; }
+    .rotor-ring { animation: rotor 20s linear infinite; transform-origin: 310px 190px; transform-box: view-box; }
+    .scan-line { animation: scan 5s ease-in-out infinite; }
+    .motor-detail { min-height: 102px; padding: 14px; border: 1px solid var(--line); background: rgba(3, 10, 18, .65); }
+    .motor-detail h3 { margin: 0 0 5px; color: var(--cyan); font: .72rem/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .motor-detail p { margin: 0; color: var(--muted); font-size: .82rem; }
+    .section-head { display: grid; grid-template-columns: 90px 1fr; gap: 20px; align-items: start; margin-bottom: 28px; }
+    .section-index { padding-top: 8px; color: var(--cyan); font: .72rem/1 var(--mono); letter-spacing: .14em; }
+    .section-head p { max-width: 760px; margin-bottom: 0; color: var(--muted); }
+    .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 22px; }
+    .flow-node { position: relative; min-height: 112px; padding: 16px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; text-align: left; transition: border-color .2s, transform .2s, background .2s; }
+    .flow-node:not(:last-child)::after { content: ">"; position: absolute; top: 42px; right: -13px; z-index: 2; color: var(--cyan); font: 1rem/1 var(--mono); }
+    .flow-node:hover, .flow-node.active { border-color: var(--cyan); background: rgba(101, 230, 255, .08); transform: translateY(-3px); }
+    .flow-node .node-index { color: var(--cyan); font: .59rem/1 var(--mono); }
+    .flow-node strong { display: block; margin-top: 13px; font-size: .9rem; }
+    .flow-node small { display: block; margin-top: 6px; color: var(--muted); font: .61rem/1.35 var(--mono); }
+    .flow-detail { margin-bottom: 22px; padding: 15px 18px; border-left: 2px solid var(--cyan); background: rgba(101, 230, 255, .045); color: var(--muted); font-size: .86rem; }
+    .flow-detail strong { color: var(--text); }
+    .module-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    details.module { border: 1px solid var(--line); background: var(--panel); transition: border-color .2s, transform .2s; }
+    details.module[open] { border-color: var(--line-strong); transform: translateY(-2px); }
+    details.module summary { position: relative; display: grid; grid-template-columns: 42px 1fr auto; gap: 12px; align-items: center; padding: 18px; cursor: pointer; list-style: none; }
+    details.module summary::-webkit-details-marker { display: none; }
+    details.module summary::after { content: "+"; color: var(--cyan); font: 1.2rem/1 var(--mono); transition: transform .2s; }
+    details.module[open] summary::after { transform: rotate(45deg); }
+    .module-number { color: var(--cyan); font: .65rem/1 var(--mono); }
+    .module-name { font-weight: 650; }
+    .module-type { color: var(--muted); font: .58rem/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+    .module-body { padding: 0 18px 18px 72px; color: var(--muted); font-size: .86rem; }
+    .module-body p { margin-bottom: 12px; }
+    .path-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .path-list li { padding: 5px 7px; border: 1px solid var(--line); color: var(--cyan); background: rgba(3, 10, 18, .5); font: .62rem/1.2 var(--mono); overflow-wrap: anywhere; }
+    .support-table { width: 100%; margin-top: 22px; border-collapse: collapse; border: 1px solid var(--line); }
+    .support-table th, .support-table td { padding: 13px 15px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .support-table th { color: var(--cyan); background: rgba(101, 230, 255, .045); font: .61rem/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .support-table td { color: var(--muted); font-size: .82rem; }
+    .support-table td:first-child { color: var(--text); font: .7rem/1.3 var(--mono); white-space: nowrap; }
+    .support-table tr:last-child td { border-bottom: 0; }
+    .optimization-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 28px; }
+    .optimization { padding: 17px; border: 1px solid var(--line); background: rgba(10, 22, 36, .66); }
+    .optimization strong { display: block; margin-bottom: 7px; color: var(--amber); font: .68rem/1.3 var(--mono); overflow-wrap: anywhere; }
+    .optimization p { margin: 0; color: var(--muted); font-size: .8rem; }
+    .diagnostic-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 18px; }
+    .diagnostic-main { padding: 24px; }
+    .diagnostic-main h3 { color: var(--red); font: .78rem/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .diagnostic-main p { color: var(--muted); }
+    .error-code { display: inline-block; margin: 8px 0 18px; padding: 9px 12px; border: 1px solid rgba(255, 124, 136, .4); color: var(--red); background: rgba(255, 124, 136, .06); font: .76rem/1.2 var(--mono); }
+    .log-lines { display: grid; gap: 8px; margin: 18px 0 0; }
+    .log-line { display: grid; grid-template-columns: 74px 1fr; gap: 12px; padding: 10px; background: rgba(3, 10, 18, .65); font: .66rem/1.4 var(--mono); }
+    .log-line span:first-child { color: var(--amber); }
+    .log-line span:last-child { color: var(--muted); overflow-wrap: anywhere; }
+    .hypothesis { padding: 24px; }
+    .hypothesis h3 { color: var(--amber); font: .78rem/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .hypothesis ol { margin: 18px 0 0; padding-left: 20px; color: var(--muted); }
+    .hypothesis li { margin-bottom: 13px; padding-left: 5px; }
+    .hypothesis li::marker { color: var(--amber); font-family: var(--mono); }
+    .timeline { display: grid; gap: 0; margin-top: 22px; }
+    .timeline-item { position: relative; display: grid; grid-template-columns: 110px 1fr; gap: 20px; padding: 0 0 24px 24px; border-left: 1px solid var(--line-strong); }
+    .timeline-item::before { content: ""; position: absolute; top: 5px; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 12px rgba(101, 230, 255, .6); }
+    .timeline-item.pending::before { background: var(--amber); box-shadow: 0 0 12px rgba(255, 197, 110, .6); }
+    .timeline-date { color: var(--muted); font: .62rem/1.4 var(--mono); }
+    .timeline-content h3 { margin-bottom: 5px; font-size: .92rem; }
+    .timeline-content p { margin: 0; color: var(--muted); font-size: .84rem; }
+    .next-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 18px; }
+    .next-panel { padding: 24px; }
+    .next-panel h3 { color: var(--cyan); font: .75rem/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .steps { display: grid; gap: 10px; margin: 18px 0 0; padding: 0; list-style: none; counter-reset: steps; }
+    .steps li { position: relative; min-height: 52px; padding: 13px 13px 13px 52px; border: 1px solid var(--line); color: var(--muted); font-size: .85rem; counter-increment: steps; }
+    .steps li::before { content: counter(steps, decimal-leading-zero); position: absolute; top: 13px; left: 14px; color: var(--cyan); font: .68rem/1 var(--mono); }
+    .steps li strong { color: var(--text); font-weight: 600; }
+    .avoid-list { margin: 18px 0 0; padding: 0; list-style: none; }
+    .avoid-list li { position: relative; margin-bottom: 14px; padding-left: 20px; color: var(--muted); font-size: .84rem; }
+    .avoid-list li::before { content: "x"; position: absolute; left: 0; color: var(--red); font: .72rem/1.5 var(--mono); }
+    .file-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
+    .search-wrap { position: relative; flex: 1 1 300px; }
+    .search-wrap::before { content: "/"; position: absolute; top: 13px; left: 14px; color: var(--cyan); font: .8rem/1 var(--mono); }
+    #file-search { width: 100%; min-height: 44px; padding: 0 14px 0 36px; border: 1px solid var(--line-strong); outline: none; color: var(--text); background: rgba(3, 10, 18, .8); font: .75rem/1 var(--mono); }
+    #file-search:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(101, 230, 255, .08); }
+    #file-search::placeholder { color: var(--muted); }
+    .filter-btn { min-height: 44px; padding: 0 13px; border: 1px solid var(--line); color: var(--muted); background: transparent; cursor: pointer; font: .62rem/1 var(--mono); text-transform: uppercase; transition: color .2s, border-color .2s, background .2s; }
+    .filter-btn:hover, .filter-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(101, 230, 255, .07); }
+    .file-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, .75fr); gap: 16px; }
+    .file-list { max-height: 570px; overflow: auto; border: 1px solid var(--line); scrollbar-color: var(--line-strong) var(--bg); }
+    .file-row { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--line); color: var(--text); background: rgba(10, 22, 36, .62); cursor: pointer; text-align: left; transition: background .2s; }
+    .file-row:last-child { border-bottom: 0; }
+    .file-row:hover, .file-row.active { background: rgba(101, 230, 255, .09); }
+    .file-row.active { box-shadow: inset 2px 0 var(--cyan); }
+    .file-path { display: block; font: .69rem/1.4 var(--mono); overflow-wrap: anywhere; }
+    .file-role { display: block; margin-top: 5px; color: var(--muted); font-size: .72rem; }
+    .file-category { align-self: start; color: var(--cyan); font: .56rem/1 var(--mono); text-transform: uppercase; }
+    .file-empty { padding: 24px; color: var(--muted); text-align: center; font: .72rem/1.4 var(--mono); }
+    .file-detail { position: sticky; top: 104px; align-self: start; min-height: 230px; padding: 22px; }
+    .file-detail .panel-title { display: block; margin-bottom: 18px; }
+    #file-detail-path { color: var(--cyan); font: .72rem/1.5 var(--mono); overflow-wrap: anywhere; }
+    #file-detail-role { margin-top: 16px; color: var(--muted); font-size: .86rem; }
+    .file-detail-meta { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font: .61rem/1.5 var(--mono); }
+    .footer { border-top: 1px solid var(--line); padding: 26px 0 38px; color: var(--muted); font-size: .76rem; }
+    .footer-inner { display: flex; justify-content: space-between; gap: 24px; align-items: start; }
+    .footer p { max-width: 850px; margin: 0; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 14px; font: .65rem/1.4 var(--mono); white-space: nowrap; }
+    .ripple { position: absolute; border-radius: 50%; pointer-events: none; transform: scale(0); background: rgba(101, 230, 255, .35); animation: ripple .65s ease-out forwards; }
+    .reveal { animation: reveal .45s ease both; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+    @keyframes rotor { to { transform: rotate(360deg); } }
+    @keyframes scan { 0%, 100% { transform: translateY(-90px); opacity: 0; } 50% { transform: translateY(90px); opacity: .7; } }
+    @keyframes ripple { to { transform: scale(4); opacity: 0; } }
+    @keyframes reveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    @media (max-width: 1100px) {
+      .topbar-inner { flex-wrap: wrap; gap: 10px; padding: 14px 0; }
+      .nav { order: 3; width: 100%; margin-left: 0; }
+      .system-state { margin-left: auto; }
+      .hero { grid-template-columns: 1fr; min-height: auto; }
+      .motor-panel { max-width: 700px; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .flow { grid-template-columns: repeat(3, 1fr); }
+      .flow-node:not(:last-child)::after { display: none; }
+      .optimization-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 760px) {
+      .shell { width: min(100% - 28px, 1480px); }
+      main { padding-top: 34px; }
+      section { margin-bottom: 68px; }
+      .brand-sub, .system-state { display: none; }
+      .nav button { padding: 9px 8px; font-size: .59rem; }
+      h1 { font-size: clamp(2.6rem, 15vw, 4.5rem); }
+      .hero { gap: 30px; }
+      .metrics { grid-template-columns: 1fr 1fr; }
+      .section-head { grid-template-columns: 1fr; gap: 4px; }
+      .section-index { padding-top: 0; }
+      .flow, .module-grid, .diagnostic-grid, .next-grid, .file-layout { grid-template-columns: 1fr; }
+      .optimization-grid { grid-template-columns: 1fr; }
+      .module-body { padding-left: 18px; }
+      .support-table, .support-table tbody, .support-table tr, .support-table td { display: block; }
+      .support-table thead { display: none; }
+      .support-table tr { padding: 12px 15px; border-bottom: 1px solid var(--line); }
+      .support-table td { padding: 3px 0; border: 0; }
+      .support-table td:first-child { white-space: normal; }
+      .timeline-item { grid-template-columns: 1fr; gap: 5px; }
+      .file-detail { position: static; }
+      .footer-inner { display: block; }
+      .footer-links { margin-top: 18px; }
+      .log-line { grid-template-columns: 1fr; gap: 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 2 21 7v10l-9 5-9-5V7z"></path>
+            <path d="m8 15 4-8 4 8M9.5 12h5"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">APEX / LAR</div>
+          <div class="brand-sub">CENTRO DE OPERAÇÃO</div>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Seções do painel">
+        <button class="active" data-scroll="visao">Visão geral</button>
+        <button data-scroll="arquitetura">Arquitetura</button>
+        <button data-scroll="diagnostico">Diagnóstico</button>
+        <button data-scroll="proximos">Próximos passos</button>
+        <button data-scroll="arquivos">Arquivos</button>
+      </nav>
+      <div class="system-state"><span class="status-dot"></span>MAPA ESTÁTICO</div>
+    </div>
+  </header>
+
+  <main id="conteudo" class="shell">
+    <section id="visao" class="hero" aria-labelledby="titulo-principal">
+      <div>
+        <div class="eyebrow">Mapa operacional / compatibilidade Xbox para PC</div>
+        <h1 id="titulo-principal">O projeto inteiro,<br><span>em uma interface.</span></h1>
+        <p class="lead">Apex Launcher é um runtime de compatibilidade para títulos Xbox Series em Windows x64. O foco técnico é tradução de shaders, execução nativa do código do título, HLE das APIs do console e otimização pesada para um notebook RTX 2050 com 4 GB de VRAM.</p>
+        <div class="hero-actions">
+          <button class="btn" data-scroll="arquitetura">Explorar arquitetura</button>
+          <button class="btn secondary" data-scroll="diagnostico">Abrir diagnóstico</button>
+        </div>
+        <div class="hero-tags" aria-label="Tecnologias principais">
+          <span class="tag">Workspace Rust</span>
+          <span class="tag">Launcher Tauri</span>
+          <span class="tag">D3D12</span>
+          <span class="tag">GFX10 para DXIL</span>
+          <span class="tag accent">Fat LTO</span>
+        </div>
+        <div class="metrics" aria-label="Resumo do projeto">
+          <div class="metric"><strong>14</strong><span>crates no workspace Rust</span></div>
+          <div class="metric"><strong>x64</strong><span>alvo Windows</span></div>
+          <div class="metric"><strong>4 GB</strong><span>VRAM do notebook</span></div>
+          <div class="metric"><strong>PSO</strong><span>sintoma em diagnóstico</span></div>
+        </div>
+      </div>
+
+      <div class="panel motor-panel">
+        <div class="panel-head">
+          <span class="panel-title">Núcleo / visualização</span>
+          <span class="panel-code">CLIQUE NAS PEÇAS</span>
+        </div>
+        <div class="motor-stage">
+          <svg class="motor-svg" viewBox="0 0 620 390" role="img" aria-labelledby="motor-title motor-desc">
+            <title id="motor-title">Diagrama original de um motor com carcaça, estator e rotor</title>
+            <desc id="motor-desc">Ilustração técnica inspirada na imagem enviada. Selecione carcaça, estator, rotor ou eixo para ver a analogia com o projeto.</desc>
+            <defs>
+              <linearGradient id="metal" x1="0" x2="1">
+                <stop offset="0" stop-color="#172b3d"></stop>
+                <stop offset=".5" stop-color="#31506a"></stop>
+                <stop offset="1" stop-color="#101e2d"></stop>
+              </linearGradient>
+              <linearGradient id="shaft" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0" stop-color="#b5d5e5"></stop>
+                <stop offset=".45" stop-color="#537a94"></stop>
+                <stop offset="1" stop-color="#1b3448"></stop>
+              </linearGradient>
+              <pattern id="fins" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
+                <rect width="12" height="12" fill="#0b1825"></rect>
+                <rect width="4" height="12" fill="#29465d"></rect>
+              </pattern>
+            </defs>
+            <g opacity=".35" stroke="#65e6ff" fill="none">
+              <path d="M30 330H590M30 60H590" stroke-dasharray="3 9"></path>
+              <path d="M70 30V360M550 30V360" stroke-dasharray="3 9"></path>
+            </g>
+            <g class="motor-part" data-part="carcaca" tabindex="0" role="button" aria-label="Ver carcaça">
+              <path class="part-shape" d="M83 92 143 51h197l70 38 35 77-23 111-70 55H151l-70-52-25-104z" fill="url(#metal)" stroke="#52748d" stroke-width="2"></path>
+              <path d="M104 105 157 72h174l55 31 28 62-18 91-57 43H157l-57-43-22-82z" fill="url(#fins)" stroke="#66869b" stroke-width="1.5"></path>
+              <path d="M115 112h66M105 132h76M99 153h82M99 175h82M105 197h76M115 218h66" stroke="#8ba7b8" stroke-width="5" opacity=".65"></path>
+              <path d="M92 92 61 113l-9 98 30 60 54 24" fill="none" stroke="#65e6ff" stroke-width="1.5" stroke-dasharray="5 5"></path>
+              <text x="30" y="74" fill="#83a0b5" font-size="12" letter-spacing="2">CARCAÇA</text>
+              <path d="M84 78 113 99" stroke="#83a0b5"></path>
+            </g>
+            <g class="motor-part" data-part="estator" tabindex="0" role="button" aria-label="Ver estator">
+              <circle class="part-shape" cx="310" cy="190" r="112" fill="#0a1725" stroke="#52748d" stroke-width="3"></circle>
+              <circle cx="310" cy="190" r="91" fill="none" stroke="#65e6ff" stroke-width="18" stroke-dasharray="5 8" opacity=".72"></circle>
+              <circle cx="310" cy="190" r="72" fill="#101f2e" stroke="#8ba7b8" stroke-width="2"></circle>
+              <g stroke="#65e6ff" stroke-width="3" opacity=".8">
+                <path d="M310 78v28M310 274v28M198 190h28M394 190h28M232 112l20 20M368 248l20 20M232 268l20-20M368 132l20-20"></path>
+              </g>
+              <text x="420" y="102" fill="#83a0b5" font-size="12" letter-spacing="2">ESTATOR</text>
+              <path d="M414 108 382 126" stroke="#83a0b5"></path>
+            </g>
+            <g class="motor-part" data-part="rotor" tabindex="0" role="button" aria-label="Ver rotor">
+              <g class="rotor-ring">
+                <circle class="part-shape" cx="310" cy="190" r="52" fill="url(#metal)" stroke="#65e6ff" stroke-width="2"></circle>
+                <path d="M310 138v104M258 190h104M273 153l74 74M273 227l74-74" stroke="#8ba7b8" stroke-width="5"></path>
+                <circle cx="310" cy="190" r="17" fill="#65e6ff" opacity=".8"></circle>
+              </g>
+              <text x="424" y="286" fill="#83a0b5" font-size="12" letter-spacing="2">ROTOR</text>
+              <path d="M418 278 355 232" stroke="#83a0b5"></path>
+            </g>
+            <g class="motor-part" data-part="eixo" tabindex="0" role="button" aria-label="Ver eixo">
+              <path class="part-shape" d="M350 166h190l30 24-30 24H350z" fill="url(#shaft)" stroke="#b5d5e5" stroke-width="2"></path>
+              <path d="M382 166v56M410 166v56M438 166v56" stroke="#172b3d" stroke-width="4"></path>
+              <path d="M570 190h25" stroke="#65e6ff" stroke-width="3"></path>
+              <text x="442" y="148" fill="#83a0b5" font-size="12" letter-spacing="2">EIXO</text>
+              <path d="M470 154 470 164" stroke="#83a0b5"></path>
+            </g>
+            <g class="scan-line" stroke="#65e6ff" opacity=".35">
+              <path d="M70 190H550" stroke-width="1"></path>
+              <circle cx="310" cy="190" r="145" fill="none" stroke-width="1" stroke-dasharray="2 12"></circle>
+            </g>
+          </svg>
+        </div>
+        <div id="motor-detail" class="motor-detail" aria-live="polite">
+          <h3>Carcaça</h3>
+          <p>Analogia com a camada de integração: reúne loader, HLE, shaders e GPU em um runtime coerente e organizado.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="arquitetura" aria-labelledby="titulo-arquitetura">
+      <div class="section-head">
+        <div class="section-index">01 / ARQ</div>
+        <div>
+          <div class="eyebrow">Mapa de execução</div>
+          <h2 id="titulo-arquitetura">Cada núcleo tem uma função.</h2>
+          <p>O executável do título continua sendo x86-64 nativo. O projeto adapta a plataforma Xbox em volta dele e traduz os recursos que não existem no PC. Selecione um nó para ver o fluxo.</p>
+        </div>
+      </div>
+
+      <div class="flow" aria-label="Fluxo principal de execução">
+        <button class="flow-node active" data-flow="titulo">
+          <span class="node-index">00 / ORIGEM</span><strong>Título Xbox</strong><small>PE32+ x86-64</small>
+        </button>
+        <button class="flow-node" data-flow="loader">
+          <span class="node-index">01 / LOAD</span><strong>Loader</strong><small>mapeamento e importações</small>
+        </button>
+        <button class="flow-node" data-flow="hle">
+          <span class="node-index">02 / API</span><strong>HLE</strong><small>sistema Xbox</small>
+        </button>
+        <button class="flow-node" data-flow="shader">
+          <span class="node-index">03 / SHADER</span><strong>Shader</strong><small>GFX10 para DXIL</small>
+        </button>
+        <button class="flow-node" data-flow="gpu">
+          <span class="node-index">04 / GPU</span><strong>D3D12</strong><small>GPU do host</small>
+        </button>
+      </div>
+      <div id="flow-detail" class="flow-detail" aria-live="polite"><strong>Título Xbox:</strong> a imagem original é carregada e executada nativamente; o runtime intercepta importações e substitui os serviços da plataforma console.</div>
+
+      <div class="module-grid">
+        <details class="module" open>
+          <summary><span class="module-number">L01</span><span class="module-name">Launcher Tauri</span><span class="module-type">interface e configuração</span></summary>
+          <div class="module-body">
+            <p>Detecta o hardware, configura a GPU de alto desempenho em notebooks híbridos, gerencia runtimes, configurações e inicia o runtime.</p>
+            <ul class="path-list"><li>launcher/src-tauri/src/main.rs</li><li>hardware.rs</li><li>gpupref.rs</li><li>process.rs</li><li>launcher/src/main.ts</li></ul>
+          </div>
+        </details>
+        <details class="module" open>
+          <summary><span class="module-number">A01</span><span class="module-name">Aplicação Rust</span><span class="module-type">orquestração</span></summary>
+          <div class="module-body">
+            <p>Interface do runtime com comandos de inspeção, conversão e execução. Coordena hooks, tradução, carga pelo loader e subsistemas gráficos.</p>
+            <ul class="path-list"><li>apps/larp/src/main.rs</li><li>run.rs</li><li>hooks.rs</li><li>translate.rs</li><li>shader.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">L02</span><span class="module-name">Loader</span><span class="module-type">código nativo</span></summary>
+          <div class="module-body">
+            <p>Prepara e mapeia a imagem PE32+ do título, faz relocações, resolve importações, configura TLS e threads e instala desvios de execução quando necessário.</p>
+            <ul class="path-list"><li>crates/larp-loader/src/prepare.rs</li><li>windows.rs</li><li>resolve.rs</li><li>detour.rs</li><li>threads.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">H01</span><span class="module-name">HLE</span><span class="module-type">APIs Xbox</span></summary>
+          <div class="module-body">
+            <p>Implementa a superfície de APIs do console: áudio, entrada, memória, armazenamento, rede, sistema e D3D12.X. Resolve importações entre HLE e host.</p>
+            <ul class="path-list"><li>crates/larp-hle/src/registry.rs</li><li>runtime.rs</li><li>modules/</li><li>host.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">S01</span><span class="module-name">Tradutor de shaders</span><span class="module-type">DXBC / DXIL / GFX10</span></summary>
+          <div class="module-body">
+            <p>Lê contêineres DXBC, extras Xbox e código GFX10; traduz para DXIL do host, aplica otimizações e produz metadados HostShader com os binds dos recursos.</p>
+            <ul class="path-list"><li>crates/larp-shader/src/dxbc.rs</li><li>dxil.rs</li><li>native.rs</li><li>emit/lower.rs</li><li>emit/sites.rs</li><li>emit/mod.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">G01</span><span class="module-name">GPU / D3D12.X</span><span class="module-type">renderização</span></summary>
+          <div class="module-body">
+            <p>Traduz fluxos de comandos D3D12.X para D3D12 do host, administra memória, descritores, root signatures, pipelines, ampliação de imagem e geração de quadros.</p>
+            <ul class="path-list"><li>crates/larp-gpu/src/pipeline/host.rs</li><li>pipeline/make.rs</li><li>pipeline/blobs.rs</li><li>root.rs</li><li>descriptor/</li><li>dlss.rs / fsr.rs / xess.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">R01</span><span class="module-name">Recomp</span><span class="module-type">otimização cirúrgica</span></summary>
+          <div class="module-body">
+            <p>Substitui funções quentes do título por implementações Rust com verificação de prólogo. No main atual, o módulo presente é oclusão; sync e alloc aparecem somente no histórico da PR #14.</p>
+            <ul class="path-list"><li>crates/larp-recomp/src/occlusion.rs</li><li>bridge.rs</li><li>lib.rs</li></ul>
+          </div>
+        </details>
+        <details class="module">
+          <summary><span class="module-number">D01</span><span class="module-name">Diagnósticos</span><span class="module-type">observabilidade</span></summary>
+          <div class="module-body">
+            <p>Logs de recusas de pipeline, exportação de shaders, contadores, métricas de desempenho e instrumentação Tracy. Essas ferramentas ajudam a diagnosticar, mas não corrigem a renderização.</p>
+            <ul class="path-list"><li>docs/diagnostico-mundo-preto.md</li><li>SHADER_DIAGNOSTICS.md</li><li>crates/larp-tracy/</li></ul>
+          </div>
+        </details>
+      </div>
+
+      <table class="support-table">
+        <thead><tr><th>Crate de apoio</th><th>Função no projeto</th><th>Arquivos principais</th></tr></thead>
+        <tbody>
+          <tr><td>larp-core</td><td>Configuração, logs, chaves de configuração e política de arquivos.</td><td>src/config.rs, logging.rs, policy.rs, switch.rs</td></tr>
+          <tr><td>larp-pe</td><td>Leitura de imagens PE32+ e bibliotecas COFF.</td><td>src/lib.rs e módulos de análise</td></tr>
+          <tr><td>larp-formats</td><td>Formatos de texturas, layouts e codecs da plataforma.</td><td>src/texture.rs, bcpack.rs, gfx.rs, xma.rs</td></tr>
+          <tr><td>larp-game</td><td>Identidades de build, contêineres e patches específicos do título.</td><td>src/lib.rs, hooks.rs, settings.rs, sgd5.rs</td></tr>
+          <tr><td>larp-pipeline</td><td>Conversão offline determinística com cache endereçado por conteúdo.</td><td>src/lib.rs, cache.rs</td></tr>
+          <tr><td>larp-deflate</td><td>Descompressão zlib de buffers para o armazenamento emulado.</td><td>src/lib.rs, build.rs</td></tr>
+          <tr><td>larp-opus</td><td>Decodificador Opus para o áudio do console.</td><td>src/lib.rs, build.rs</td></tr>
+          <tr><td>larp-tracy</td><td>Instrumentação opcional do profiler Tracy.</td><td>src/lib.rs</td></tr>
+          <tr><td>larp-ultrawide</td><td>Suporte a ultrawide e resoluções alternativas.</td><td>src/lib.rs, options.rs, patches.rs, window.rs</td></tr>
+        </tbody>
+      </table>
+
+      <div class="optimization-grid" aria-label="Otimizações a preservar">
+        <div class="optimization"><strong>GpuPreference=2;</strong><p>Prefere a GPU de alto desempenho em notebooks híbridos, sem sobrescrever uma preferência já definida pelo usuário.</p></div>
+        <div class="optimization"><strong>LARP_OPT_RELEASE_HELD</strong><p>Caminho de fila que reduz esperas em travas. O README do repositório documenta medições de desempenho em outro hardware.</p></div>
+        <div class="optimization"><strong>LARP_HEAP_DIRECT / OBJECT_DIRECT</strong><p>Caminhos diretos de transferência e cópia de objetos, com retorno ao caminho anterior quando o hardware não oferece suporte.</p></div>
+        <div class="optimization"><strong>4 GB / pressão de streaming</strong><p>O CHANGELOG documenta redução escalonada de detalhe sob pressão de memória da GPU, com comportamento específico para notebooks de 4 GB.</p></div>
+        <div class="optimization"><strong>Fat LTO</strong><p>O perfil de release do workspace usa LTO fat para otimização de programa inteiro entre crates.</p></div>
+        <div class="optimization"><strong>postfx.rs / widen_tests.rs</strong><p>Arquivos exclusivos do projeto local, identificados na comparação; devem ser preservados em qualquer futuro porte.</p></div>
+      </div>
+    </section>
+
+    <section id="diagnostico" aria-labelledby="titulo-diagnostico">
+      <div class="section-head">
+        <div class="section-index">02 / DIAG</div>
+        <div>
+          <div class="eyebrow">Incidente atual / mundo preto</div>
+          <h2 id="titulo-diagnostico">O mundo carrega. Os pipelines são recusados.</h2>
+          <p>Menu e HUD podem renderizar enquanto o mundo 3D fica preto. Os logs apontam recusas de criação de pipelines com E_INVALIDARG; a causa exata ainda precisa ser confirmada com os detalhes gráficos da PR #17.</p>
+        </div>
+      </div>
+
+      <div class="diagnostic-grid">
+        <div class="panel diagnostic-main">
+          <h3>Sintoma observado</h3>
+          <p>Tela de carregamento normal e, depois, mundo preto com HUD visível. O painel de desempenho mostra baixa taxa de quadros e chamadas de draw parcialmente descartadas.</p>
+          <div class="error-code">E_INVALIDARG / 0x80070057</div>
+          <div class="log-lines" aria-label="Mensagens de diagnóstico">
+            <div class="log-line"><span>host</span><span>host pipeline: refused</span></div>
+            <div class="log-line"><span>mesh</span><span>host mesh pipeline: refused</span></div>
+            <div class="log-line"><span>root</span><span>pipeline refused: the root signature the host declares</span></div>
+            <div class="log-line"><span>stage</span><span>pipeline refused: what the stage declares</span></div>
+          </div>
+          <p style="margin-top:18px;margin-bottom:0">Os números de recusas variam entre execuções. O documento técnico do repositório registra uma execução com 40.248 recusas de mesh e 13.998 de vertex+pixel; isso não deve ser tratado como constante do jogo.</p>
+        </div>
+        <div class="panel hypothesis">
+          <h3>Hipóteses em aberto</h3>
+          <ol>
+            <li>A root signature do host não cobre todos os binds declarados pelo DXIL.</li>
+            <li>O novo tradutor mantém declarações originais de SRVs que o HostShader não reporta.</li>
+            <li>Algumas leituras de recursos não foram reescritas para o mecanismo de views do host.</li>
+            <li>Substituições de shaders antigas podem usar registradores diferentes dos tradutores atuais.</li>
+          </ol>
+          <p style="margin:18px 0 0;color:var(--amber);font-size:.82rem">Nenhuma dessas hipóteses deve ser tratada como causa raiz confirmada.</p>
+        </div>
+      </div>
+
+      <div class="timeline" aria-label="Linha do tempo técnico">
+        <div class="timeline-item">
+          <div class="timeline-date">PR #13 / mesclada</div>
+          <div class="timeline-content"><h3>Oclusão de software</h3><p>O histórico relata ganho médio de aproximadamente 30% em cache quente. Esse número é um relato do chat, não uma medição de desempenho executada nesta análise.</p></div>
+        </div>
+        <div class="timeline-item pending">
+          <div class="timeline-date">PR #14 / rascunho no histórico</div>
+          <div class="timeline-content"><h3>Sync + alloc</h3><p>O histórico descreve um porte separado de sincronização e alocações. No main atual do repositório, larp-recomp contém somente bridge.rs, lib.rs e occlusion.rs.</p></div>
+        </div>
+        <div class="timeline-item">
+          <div class="timeline-date">PR #15 / mesclada</div>
+          <div class="timeline-content"><h3>Motor nativo de shaders</h3><p>O porte do larp-more-better 0.8.1 foi incorporado ao main. O histórico registra mudança de cache VSH1 para VSH4 e quatro chaves de configuração de convenção de binds foram desligadas por padrão.</p></div>
+        </div>
+        <div class="timeline-item">
+          <div class="timeline-date">PR #16 / mesclada</div>
+          <div class="timeline-content"><h3>Diagnóstico de pipelines</h3><p>A execução 51170785630 terminou com sucesso e o ID de build no log corresponde ao commit desse diagnóstico. Os detalhes apareceram primeiro nos caminhos de mesh.</p></div>
+        </div>
+        <div class="timeline-item pending">
+          <div class="timeline-date">PR #17 / rascunho</div>
+          <div class="timeline-content"><h3>Detalhe para recusas gráficas</h3><p>Adiciona a chamada refusal_detail() no caminho de erro gráfico da branch da PR #17. É uma mudança de diagnóstico de uma linha, não uma correção do mundo preto; build e artefato ainda não foram verificados, e a alteração não está no main desta entrega.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="proximos" aria-labelledby="titulo-proximos">
+      <div class="section-head">
+        <div class="section-index">03 / NEXT</div>
+        <div>
+          <div class="eyebrow">Sequência recomendada</div>
+          <h2 id="titulo-proximos">Do diagnóstico à correção cirúrgica.</h2>
+          <p>A ordem preserva o main como ponto de retorno, evita substituições amplas do repositório de origem e mantém todas as otimizações específicas do notebook.</p>
+        </div>
+      </div>
+      <div class="next-grid">
+        <div class="panel next-panel">
+          <h3>Próximos passos</h3>
+          <ol class="steps">
+            <li><strong>Obter o artefato Windows da PR #17</strong> e executar até o mundo carregar; enviar as linhas pipeline refused.</li>
+            <li><strong>Comparar root signature e binds de cada estágio</strong> na primeira recusa gráfica, sem depender apenas de mesh.</li>
+            <li><strong>Inspecionar PSV0/DXIL do pixel df939974</strong> para determinar se os SRVs extras são usados ou são declarações mortas.</li>
+            <li><strong>Corrigir a convenção de binds de forma localizada</strong> no tradutor ou no host, sem descartar postfx, widen_tests nem os caminhos diretos.</li>
+            <li><strong>Validar visual, FPS e cache</strong> no notebook RTX 2050 de 4 GB, comparando cache frio e quente.</li>
+            <li><strong>Avaliar sync + alloc isoladamente</strong> somente depois que a renderização estiver estável.</li>
+          </ol>
+        </div>
+        <div class="panel next-panel">
+          <h3>Limites desta fase</h3>
+          <ul class="avoid-list">
+            <li>Não substituir integralmente o larp-shader pelo código do repositório de origem 0.8.1.</li>
+            <li>Não reformatar arquivos não relacionados nem misturar mudanças de estilo.</li>
+            <li>Não versionar binários, dumps do jogo ou SDKs proprietários.</li>
+            <li>Não monitorar a CI automaticamente; o usuário avisará se houver erro.</li>
+            <li>Não alterar o main nem a PR #17 para esta entrega documental.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="arquivos" aria-labelledby="titulo-arquivos">
+      <div class="section-head">
+        <div class="section-index">04 / FILES</div>
+        <div>
+          <div class="eyebrow">Mapa pesquisável</div>
+          <h2 id="titulo-arquivos">Arquivos principais e como funcionam.</h2>
+          <p>Filtre por caminho, módulo ou função. Clique em uma linha para abrir a descrição no painel lateral.</p>
+        </div>
+      </div>
+      <div class="file-tools">
+        <label class="search-wrap">
+          <span class="skip-link">Filtrar arquivos</span>
+          <input id="file-search" type="search" placeholder="Filtrar caminho, módulo ou função" autocomplete="off">
+        </label>
+        <button class="filter-btn active" data-filter="all">Todos</button>
+        <button class="filter-btn" data-filter="shader">Shader</button>
+        <button class="filter-btn" data-filter="gpu">GPU</button>
+        <button class="filter-btn" data-filter="loader">Loader / HLE</button>
+        <button class="filter-btn" data-filter="launcher">Launcher</button>
+      </div>
+      <div class="file-layout">
+        <div id="file-list" class="file-list" aria-label="Arquivos principais"></div>
+        <aside class="panel file-detail" aria-live="polite">
+          <span class="panel-title">Seleção / arquivo</span>
+          <div id="file-detail-path">Selecione um arquivo na lista.</div>
+          <p id="file-detail-role">A descrição aparecerá aqui com o papel do arquivo no runtime.</p>
+          <div class="file-detail-meta">Caminhos relativos à raiz do repositório.<br>Documento estático, sem execução de código.</div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <p>Fonte: chat, HISTORICO.TXT, logs enviados, README, CHANGELOG e comparação somente leitura com larp-more-better v0.8.1. Medições de desempenho citadas são relatos históricos. Este HTML é documentação visual e não executa o runtime.</p>
+      <div class="footer-links">
+        <a href="https://github.com/keli61576-lgtm/testebuild">Repositório</a>
+        <a href="https://github.com/keli61576-lgtm/testebuild/pull/17">PR #17</a>
+        <a href="https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1">Repositório de origem v0.8.1</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const motorParts = {
+      carcaca: {
+        title: "Carcaça",
+        text: "Analogia com a camada de integração: reúne loader, HLE, shaders e GPU em um runtime coherentemente organizado."
+      },
+      estator: {
+        title: "Estator",
+        text: "Analogia com as threads de trabalho e os subsistemas: cada núcleo executa uma responsabilidade enquanto compartilha estado e recursos."
+      },
+      rotor: {
+        title: "Rotor",
+        text: "Analogia com o caminho quente de renderização: shaders traduzidos, pipelines e submissões precisam funcionar sem travar o quadro."
+      },
+      eixo: {
+        title: "Eixo",
+        text: "Analogia com a ponte entre console e PC: importações, descritores, recursos e binds atravessam essa interface."
+      }
+    };
+
+    const flows = {
+      titulo: "a imagem original é carregada e executada nativamente; o runtime intercepta importações e substitui os serviços da plataforma console.",
+      loader: "prepara o PE32+, mapeia a imagem, resolve importações, configura TLS e threads e instala desvios verificados.",
+      hle: "implementa as APIs do Xbox e decide quando uma chamada vai para uma implementação própria ou para o host Windows.",
+      shader: "traduz DXBC, extras Xbox e GFX10 para DXIL, otimiza o código e exporta os binds esperados pelo HostShader.",
+      gpu: "recebe os comandos D3D12.X, administra recursos e cria pipelines D3D12 no hardware do PC."
+    };
+
+    const files = [
+      { path: "Cargo.toml", category: "launcher", role: "Define o workspace Rust, as 14 crates, as dependências internas e o perfil de release com Fat LTO." },
+      { path: "apps/larp/src/main.rs", category: "launcher", role: "Ponto de entrada da aplicação Rust e orquestração dos comandos do runtime." },
+      { path: "apps/larp/src/run.rs", category: "loader", role: "Coordena a execução do título e a integração entre loader, HLE e subsistemas gráficos." },
+      { path: "apps/larp/src/translate.rs", category: "shader", role: "Conecta o fluxo de tradução de shaders à aplicação e ao cache." },
+      { path: "launcher/src-tauri/src/main.rs", category: "launcher", role: "Ponto de entrada do launcher Tauri e integração com a interface web." },
+      { path: "launcher/src-tauri/src/hardware.rs", category: "launcher", role: "Detecta CPU, GPU, VRAM, RAM e sistema para as configurações automáticas." },
+      { path: "launcher/src-tauri/src/gpupref.rs", category: "launcher", role: "Grava a preferência de GPU de alto desempenho em notebooks híbridos." },
+      { path: "launcher/src-tauri/src/process.rs", category: "launcher", role: "Gerencia a inicialização e o ciclo de vida do processo do runtime." },
+      { path: "crates/larp-loader/src/prepare.rs", category: "loader", role: "Prepara uma cópia da imagem PE32+ sem executar o ponto de entrada original durante o mapeamento." },
+      { path: "crates/larp-loader/src/windows.rs", category: "loader", role: "Mapeia imagens, resolve importações e inicializa DLLs, TLS e ponto de entrada." },
+      { path: "crates/larp-loader/src/resolve.rs", category: "loader", role: "Define a resolução de importações entre HLE, host e DLLs do título." },
+      { path: "crates/larp-loader/src/detour.rs", category: "loader", role: "Instala e valida desvios de código nativo com verificação de prólogo." },
+      { path: "crates/larp-hle/src/registry.rs", category: "loader", role: "Registra os exports das APIs Xbox implementados pelo HLE." },
+      { path: "crates/larp-hle/src/runtime.rs", category: "loader", role: "Implementa serviços de runtime do console e conecta módulos do HLE." },
+      { path: "crates/larp-shader/src/dxbc.rs", category: "shader", role: "Faz a análise de contêineres DXBC e de suas partes." },
+      { path: "crates/larp-shader/src/dxil.rs", category: "shader", role: "Lê programas DXIL e extras específicos do Xbox." },
+      { path: "crates/larp-shader/src/native.rs", category: "shader", role: "Representa programas nativos GFX10 e metadados de recursos e root signatures." },
+      { path: "crates/larp-shader/src/emit/lower.rs", category: "shader", role: "Realiza a transformação de baixo nível e as otimizações entrelaçadas do motor de tradução." },
+      { path: "crates/larp-shader/src/emit/sites.rs", category: "shader", role: "Trabalha com sites de recursos e convenções de vinculação do shader traduzido." },
+      { path: "crates/larp-shader/src/emit/mod.rs", category: "shader", role: "Orquestra a emissão, regras, chaves de configuração e metadados do tradutor." },
+      { path: "crates/larp-shader/src/emit/postfx.rs", category: "shader", role: "Implementação exclusiva local de pós-processamento que deve ser preservada." },
+      { path: "crates/larp-shader/src/emit/widen_tests.rs", category: "shader", role: "Testes exclusivos locais de alargamento de lanes que devem continuar no projeto." },
+      { path: "crates/larp-gpu/src/pipeline/host.rs", category: "gpu", role: "Constrói root signatures e cria PSOs; registra detalhes de recusa nos caminhos já instrumentados." },
+      { path: "crates/larp-gpu/src/pipeline/make.rs", category: "gpu", role: "Gerencia criação, agendamento e espera de pipelines gráficos." },
+      { path: "crates/larp-gpu/src/pipeline/blobs.rs", category: "gpu", role: "Gerencia blobs de PSO em cache e a validação de pipelines em disco." },
+      { path: "crates/larp-gpu/src/root.rs", category: "gpu", role: "Implementa as root signatures usadas pelo D3D12 do host." },
+      { path: "crates/larp-recomp/src/occlusion.rs", category: "loader", role: "Implementa a oclusão por software em Rust com caminhos AVX-512 e AVX2+FMA." },
+      { path: "crates/larp-recomp/src/lib.rs", category: "loader", role: "Configura e instala recompilações cirúrgicas com chaves de desligamento." },
+      { path: "docs/diagnostico-mundo-preto.md", category: "gpu", role: "Documenta o sintoma, as recusas observadas e o uso dos detalhes de pipeline." },
+      { path: "SHADER_DIAGNOSTICS.md", category: "shader", role: "Explica como exportar contêineres, assembly GFX10, DXIL e resumos para análise." }
+    ];
+
+    const motorDetail = document.getElementById("motor-detail");
+    const flowDetail = document.getElementById("flow-detail");
+    const fileList = document.getElementById("file-list");
+    const fileSearch = document.getElementById("file-search");
+    const fileDetailPath = document.getElementById("file-detail-path");
+    const fileDetailRole = document.getElementById("file-detail-role");
+    let activeFilter = "all";
+
+    function ripple(event) {
+      const target = event.target.closest("button, summary, .motor-part, .file-row");
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const span = document.createElement("span");
+      const size = Math.max(rect.width, rect.height);
+      span.className = "ripple";
+      span.style.width = span.style.height = size + "px";
+      span.style.left = (event.clientX - rect.left - size / 2) + "px";
+      span.style.top = (event.clientY - rect.top - size / 2) + "px";
+      target.appendChild(span);
+      window.setTimeout(() => span.remove(), 700);
+    }
+
+    document.addEventListener("click", ripple);
+
+    document.querySelectorAll("[data-scroll]").forEach(button => {
+      button.addEventListener("click", () => {
+        const destination = document.getElementById(button.dataset.scroll);
+        if (destination) destination.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.querySelectorAll(".nav button").forEach(item => item.classList.toggle("active", item === button));
+      });
+    });
+
+    document.querySelectorAll(".motor-part").forEach(part => {
+      const select = () => {
+        const data = motorParts[part.dataset.part];
+        if (!data) return;
+        document.querySelectorAll(".motor-part").forEach(item => item.classList.toggle("active", item === part));
+        motorDetail.innerHTML = "<h3></h3><p></p>";
+        motorDetail.querySelector("h3").textContent = data.title;
+        motorDetail.querySelector("p").textContent = data.text;
+        motorDetail.classList.remove("reveal");
+        void motorDetail.offsetWidth;
+        motorDetail.classList.add("reveal");
+      };
+      part.addEventListener("click", select);
+      part.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
+    });
+
+    document.querySelectorAll(".flow-node").forEach(node => {
+      node.addEventListener("click", () => {
+        document.querySelectorAll(".flow-node").forEach(item => item.classList.toggle("active", item === node));
+        flowDetail.innerHTML = "";
+        const strong = document.createElement("strong");
+        strong.textContent = node.querySelector("strong").textContent + ": ";
+        flowDetail.append(strong, document.createTextNode(flows[node.dataset.flow]));
+        flowDetail.classList.remove("reveal");
+        void flowDetail.offsetWidth;
+        flowDetail.classList.add("reveal");
+      });
+    });
+
+    function selectFile(file, row) {
+      document.querySelectorAll(".file-row").forEach(item => item.classList.toggle("active", item === row));
+      fileDetailPath.textContent = file.path;
+      fileDetailRole.textContent = file.role;
+      fileDetailPath.classList.remove("reveal");
+      fileDetailRole.classList.remove("reveal");
+      void fileDetailPath.offsetWidth;
+      fileDetailPath.classList.add("reveal");
+      fileDetailRole.classList.add("reveal");
+    }
+
+    function renderFiles() {
+      const query = fileSearch.value.trim().toLocaleLowerCase("pt-BR");
+      const visible = files.filter(file => {
+        const categoryMatch = activeFilter === "all" || file.category === activeFilter;
+        const textMatch = !query || (file.path + " " + file.role).toLocaleLowerCase("pt-BR").includes(query);
+        return categoryMatch && textMatch;
+      });
+      fileList.innerHTML = "";
+      if (!visible.length) {
+        const empty = document.createElement("div");
+        empty.className = "file-empty";
+        empty.textContent = "Nenhum arquivo corresponde ao filtro.";
+        fileList.appendChild(empty);
+        return;
+      }
+      visible.forEach(file => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "file-row";
+        row.dataset.category = file.category;
+        const text = document.createElement("span");
+        const path = document.createElement("span");
+        path.className = "file-path";
+        path.textContent = file.path;
+        const role = document.createElement("span");
+        role.className = "file-role";
+        role.textContent = file.role;
+        text.append(path, role);
+        const category = document.createElement("span");
+        category.className = "file-category";
+        category.textContent = file.category;
+        row.append(text, category);
+        row.addEventListener("click", () => selectFile(file, row));
+        fileList.appendChild(row);
+      });
+    }
+
+    fileSearch.addEventListener("input", renderFiles);
+    document.querySelectorAll(".filter-btn").forEach(button => {
+      button.addEventListener("click", () => {
+        activeFilter = button.dataset.filter;
+        document.querySelectorAll(".filter-btn").forEach(item => item.classList.toggle("active", item === button));
+        renderFiles();
+      });
+    });
+    renderFiles();
+  </script>
+</body>
+</html>
