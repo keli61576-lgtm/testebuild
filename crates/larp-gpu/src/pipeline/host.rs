@@ -1101,8 +1101,10 @@ impl HostPipeline {
                     });
                 }
             }
-            places.extend(super::samplers::places(&host.device, &t.static_samplers));
-            for (n, s) in t.static_samplers.iter().enumerate() {
+            let (registers, declared): (Vec<u32>, Vec<larp_shader::emit::StaticSampler>) =
+                t.declared_samplers().into_iter().unzip();
+            places.extend(super::samplers::places(&host.device, &declared));
+            for (register, s) in registers.into_iter().zip(declared) {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
@@ -1114,7 +1116,7 @@ impl HostPipeline {
                     BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
                     MinLOD: s.min_lod,
                     MaxLOD: s.max_lod,
-                    ShaderRegister: n as u32,
+                    ShaderRegister: register,
                     RegisterSpace: SAMPLER_SPACE,
                     ShaderVisibility: visibility,
                 });
