@@ -1462,6 +1462,7 @@ impl HostPipeline {
                 return Self::build(shaders, Some(g), quad, true);
             }
             Err(e) => {
+                refusal_detail();
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                 host.log_messages();
                 return None;
