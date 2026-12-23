@@ -817,6 +817,52 @@ fn free(m: &mut Mips, handle: u64) {
     crate::texevents::handle_released(handle);
 }
 
+fn level_delta(r: &Record, first: u32) -> (u32, u32) {
+    let before = r.target;
+    if first < before
+        && r.key[0] == D3D12_RESOURCE_DIMENSION_TEXTURE3D.0 as u32
+        && (!r.shown_whole
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > before)
+            || r.changes.iter().any(|c| c.first > before))
+    {
+        return (first, levels_of(r).max(first));
+    }
+    (first, before.max(first))
+}
+
+fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize) -> (u32, u32) {
+    let layout = shape.layout();
+    if offset == 0
+        && len as u64 >= layout.size
+        && r.range.kind == Kind::InPlace
+        && !r.range.shifted
+        && !c.found
+        && c.new.0 < c.new.1
+        && c.new.1 < layout.desc.mips
+        && layout.desc.dimension == larp_formats::texture::Dimension::Tex2d
+        && (!r.shown_whole
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > c.new.1)
+            || r.changes.front().is_some_and(|front| front.id != c.id))
+    {
+        return (c.first, layout.desc.mips);
+    }
+    c.new
+}
+
+fn missing_pieces(done: &BTreeSet<(u32, u32)>, (first, end): (u32, u32), slices: u32) -> usize {
+    (first..end)
+        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+        .filter(|p| !done.contains(p))
+        .count()
+}
+
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>) {
+    c.done.extend(pieces);
+    if new.1 > c.new.1 && missing_pieces(&c.done, new, slices) == 0 {
+        c.new = new;
+    }
+}
+
 /// The in-place handle's level set becomes the levels from `first` on
 /// (fewer than it holds: a growth, whose new levels' reads follow; more: a
 /// drop, with no read). The change is open until [`issued`]; the handle
@@ -831,7 +877,8 @@ pub fn set_levels(handle: u64, first: u32) {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
-        open_change(&mut m.store, r, first, (first, before.max(first)));
+        let delta = level_delta(r, first);
+        open_change(&mut m.store, r, first, delta);
     });
 }
 
@@ -1182,13 +1229,15 @@ pub fn landed(into: Destination, ok: bool) {
         let id = b.change?;
         let cpu = r.range.cpu_read;
         let origin = (r.range.kind, r.range.shifted);
-        let c = r.changes.iter_mut().find(|c| c.id == id)?;
+        let i = r.changes.iter().position(|c| c.id == id)?;
+        let c = &r.changes[i];
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let new = read_levels(r, c, &shape, b.offset, b.memory.len);
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
-        c.open -= 1;
+        r.changes[i].open -= 1;
         advance(&mut m.store, handle, r);
         None
     });
@@ -1262,7 +1311,9 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        let layout = shape.layout();
+        let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+        record_pieces(c, new, slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1714,11 +1765,9 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
         return;
     }
     let layout = shape.layout();
-    let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let three_d = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
+    let slices = if three_d { 1 } else { layout.slices };
+    let missing = missing_pieces(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1735,7 +1784,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
-    let mut ops = Vec::new();
+    let mut copy = None;
     let kept: Vec<u32> = (c.first..layout.desc.mips).filter(|l| !(c.new.0..c.new.1).contains(l)).collect();
     if !kept.is_empty() {
         match &r.shown {
@@ -1743,13 +1792,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 whole &= r.shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
-                let mut bytes = 0;
                 for &level in &kept {
                     for slice in 0..slices {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
                                 subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
                                 if let Some(&h) = r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice))) {
                                     hashes.insert((level, slice), h);
                                 }
@@ -1762,10 +1809,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                     whole = false;
                     premise(PLACE, || format!("handle {handle:#x}: {lacking} pieces of the levels it keeps are not in its texture"));
                 }
-                add(CARD_COPIES, subresources.len() as u64);
-                add(CARD_BYTES, bytes);
                 if !subresources.is_empty() {
-                    ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
+                    copy = Some((old, subresources));
                 }
             }
             None => {
@@ -1775,6 +1820,15 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 });
             }
         }
+    }
+    if (three_d || r.shown_whole) && (!whole || c.first >= layout.desc.mips) {
+        return;
+    }
+    let mut ops = Vec::new();
+    if let Some((old, subresources)) = copy {
+        add(CARD_COPIES, subresources.len() as u64);
+        add(CARD_BYTES, subresources.iter().map(|&(_, to)| footprint(hosted.desc(), to).map_or(0, |f| f.3)).sum());
+        ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
