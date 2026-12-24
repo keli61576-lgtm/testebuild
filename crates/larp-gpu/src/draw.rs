@@ -1080,11 +1080,41 @@ fn pack_table_word(word: u32, host: &crate::descriptor::host::HostHeap) -> u32 {
 }
 
 #[inline]
+fn table_word_slot(word: u32) -> u32 {
+    debug_assert_eq!(word & larp_shader::emit::BYTES_IN_HEAP, 0);
+    word & PACKED_SLOT_MASK
+}
+
+#[inline]
 fn strip_table_word_shift(word: u32) -> u32 {
     if word & larp_shader::emit::BYTES_IN_HEAP == 0 {
         word & PACKED_SLOT_MASK
     } else {
         word
+    }
+}
+
+#[cfg(test)]
+mod packed_shift_tests {
+    use super::{
+        pack_shift_into_word, strip_table_word_shift, strip_table_words_shifts, table_word_slot,
+    };
+
+    #[test]
+    fn packed_words_keep_the_host_slot() {
+        let slot = 0x000a_bcde;
+        for shift in [0, 4, 8, 12] {
+            let packed = pack_shift_into_word(slot, shift);
+            assert_eq!(table_word_slot(packed), slot);
+            assert_eq!(strip_table_word_shift(packed), slot);
+            assert_eq!(pack_shift_into_word(packed, shift), packed);
+        }
+        let heap = larp_shader::emit::BYTES_IN_HEAP | 0x1234_5678;
+        assert_eq!(pack_shift_into_word(heap, 12), heap);
+        assert_eq!(strip_table_word_shift(heap), heap);
+        let mut words = [pack_shift_into_word(123, 4), heap];
+        strip_table_words_shifts(&mut words);
+        assert_eq!(words, [123, heap]);
     }
 }
 
@@ -6549,7 +6579,11 @@ impl State {
                     Source::Table(table) => &self.built_ref(compute, table).words,
                     Source::Own(start) => &words[start..start + p.len],
                 };
-                crate::shows::listed(list_words, |slot| host.cpu(slot).ptr, || program_of(self.pipeline, t));
+                crate::shows::listed(
+                    list_words,
+                    |word| host.cpu(table_word_slot(word)).ptr,
+                    || program_of(self.pipeline, t),
+                );
             }
         }
         let view = if all_in_target && target != 0 && self.last_list_view.0 == heap_key && self.last_list_view.1 == target {
@@ -6703,7 +6737,9 @@ impl State {
                     // A single slot of the list's own with a view of the
                     // record: taken again for the same record, as at a walk
                     // again. (A constant view's bytes are taken anew.)
-                    Some(old) if Own::of(old) != Own::Place => Some((Own::of(old), built.words[k as usize])),
+                    Some(old) if Own::of(old) != Own::Place => {
+                        Some((Own::of(old), table_word_slot(built.words[k as usize])))
+                    }
                     _ => None,
                 };
                 if from_before {
@@ -6762,7 +6798,8 @@ impl State {
                 let word = &mut built.words[k as usize];
                 let kept = match Own::of(*e) {
                     Own::None => None,
-                    own => Some((own, *word)),
+                    Own::Place => Some((Own::Place, *word)),
+                    own => Some((own, table_word_slot(*word))),
                 };
                 let entry =
                     self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept, None);
@@ -6910,7 +6947,10 @@ impl State {
         // in the thread's new set, and the list's word shows the same view
         // until the list ends (`stage::moved`), as a standing list's does.
         let record = crate::descriptor::staged_record(handle);
-        if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(word) {
+        if !was_bytes
+            && Own::of(old) == Own::None
+            && crate::descriptor::stage::of_ended_set(table_word_slot(word))
+        {
             tablefill::add(N::CarrySetEnded, 1);
             return;
         }
@@ -6951,10 +6991,13 @@ impl State {
         if title.is_none() {
             return Some(Lasts::List);
         }
-        if let Some(r) = crate::descriptor::staged_record(handle)
+        let word_slot =
+            (word & larp_shader::emit::BYTES_IN_HEAP == 0).then(|| table_word_slot(word));
+        if let Some(word_slot) = word_slot
+            && let Some(r) = crate::descriptor::staged_record(handle)
             && let Some(q) = stage::quick(&r)
-            && q.index == word
-            && let Some(n) = stage::numbered(word)
+            && q.index == word_slot
+            && let Some(n) = stage::numbered(word_slot)
         {
             if self.seen.named.test(n)
                 && let Some(lasts) = self.seen.ready(list, n, kind, q.texture)
@@ -6965,7 +7008,7 @@ impl State {
                 return Some(lasts);
             }
             if let Some(taken) = stage::find(&r, &self.live)
-                && taken.index() == word
+                && taken.index() == word_slot
             {
                 return match readable(list, kind, taken.view(), Some(&taken)) {
                     Some(steady) if self.seen.named.test(n) => {
