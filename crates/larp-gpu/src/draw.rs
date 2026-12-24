@@ -1070,9 +1070,22 @@ fn pack_shift_into_word(word: u32, shift: u32) -> u32 {
     }
 }
 
+/// Temporary A/B switch for the packed-shift rollout: bit 0 packs the
+/// entries made by `list_entry`, bit 1 packs `view_entry`/`twin_entry`.
+/// Default 3 (both), matching the translated shader ABI.
+fn pack_shifts_mask() -> u32 {
+    static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| {
+        std::env::var("LARP_PACK_SHIFTS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(3)
+    })
+}
+
 #[inline]
-fn pack_table_word(word: u32, host: &crate::descriptor::host::HostHeap) -> u32 {
-    if word & larp_shader::emit::BYTES_IN_HEAP != 0 {
+fn pack_table_word(word: u32, host: &crate::descriptor::host::HostHeap, bit: u32) -> u32 {
+    if pack_shifts_mask() & bit == 0 || word & larp_shader::emit::BYTES_IN_HEAP != 0 {
         return word;
     }
     let slot = word & PACKED_SLOT_MASK;
@@ -7181,7 +7194,7 @@ impl State {
                 count(staged_kind);
                 as_constants();
                 let lasts = ready.unwrap_or(if q.texture { Lasts::Textures } else { Lasts::Buffers });
-                return Some(Entry { word: if q.texture { q.index } else { pack_table_word(q.index, host) }, owed: ready.is_none(), lasts, own: Own::None });
+                return Some(Entry { word: if q.texture { q.index } else { pack_table_word(q.index, host, 1) }, owed: ready.is_none(), lasts, own: Own::None });
             }
         }
         // What follows a view's slot: its memory made readable if the stage
@@ -7244,7 +7257,7 @@ impl State {
                     count(staged_kind);
                     as_constants();
                     let lasts = ready.unwrap_or(if texture { Lasts::Textures } else { Lasts::Buffers });
-                    return Some(Entry { word: if texture { index } else { pack_table_word(index, host) }, owed: ready.is_none(), lasts, own: Own::None });
+                    return Some(Entry { word: if texture { index } else { pack_table_word(index, host, 1) }, owed: ready.is_none(), lasts, own: Own::None });
                 }
                 Got::Direct(view) | Got::Other(view) => Some(view),
                 Got::Refused(view) => {
@@ -7343,7 +7356,7 @@ impl State {
                 let steady = after(&view, None);
                 count(single_kind);
                 as_constants();
-                Some(Entry { word: if crate::descriptor::host::is_texture_view(&view) { index } else { pack_table_word(index, host) }, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
+                Some(Entry { word: if crate::descriptor::host::is_texture_view(&view) { index } else { pack_table_word(index, host, 1) }, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
             }
             None => {
                 once!("table entry: one its layout names holds no view, it is given the null slot");
@@ -7377,7 +7390,7 @@ impl State {
         };
         let key = (heap_key, words, kind_tag);
         if let Some(&cached) = self.byte_views.get(&key) {
-            return Some(pack_table_word(cached, host));
+            return Some(pack_table_word(cached, host, 2));
         }
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
@@ -7389,7 +7402,7 @@ impl State {
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
         self.byte_views.insert(key, index);
-        Some(pack_table_word(index, host))
+        Some(pack_table_word(index, host, 2))
     }
 
     /// A list's entry for `view`, at a place the shader moves halves
@@ -7412,7 +7425,7 @@ impl State {
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);
-        Some(pack_table_word(index, host))
+        Some(pack_table_word(index, host, 2))
     }
 
     /// Diagnostics builds, at an entry of
