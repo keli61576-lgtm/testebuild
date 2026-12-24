@@ -1053,50 +1053,6 @@ impl State {
     }
 }
 
-/// Host descriptor slot mask for a non-`BYTES_IN_HEAP` `t252` word (bits 0..=28);
-/// bits 29..30 carry the raw-view shift the translator decodes as `(word >> 27) & 12`.
-const PACKED_SLOT_MASK: u32 = 0x1fff_ffff;
-
-#[inline]
-fn pack_shift_into_word(word: u32, shift: u32) -> u32 {
-    if word & larp_shader::emit::BYTES_IN_HEAP != 0 {
-        return word;
-    }
-    let slot = word & PACKED_SLOT_MASK;
-    if shift != 0 && shift <= 12 && (shift & 3) == 0 {
-        slot | ((shift >> 2) << 29)
-    } else {
-        slot
-    }
-}
-
-#[inline]
-fn pack_table_word(word: u32, host: &crate::descriptor::host::HostHeap) -> u32 {
-    if word & larp_shader::emit::BYTES_IN_HEAP != 0 {
-        return word;
-    }
-    let slot = word & PACKED_SLOT_MASK;
-    pack_shift_into_word(slot, host.shift_of(slot))
-}
-
-#[inline]
-fn strip_table_word_shift(word: u32) -> u32 {
-    if word & larp_shader::emit::BYTES_IN_HEAP == 0 {
-        word & PACKED_SLOT_MASK
-    } else {
-        word
-    }
-}
-
-/// Replacement HLSL reads raw-view shifts from `SLOT_SHIFTS` (`t253`) and
-/// takes the slot from the `t252` word itself, so it gets the word with the
-/// packed shift bits cleared; `BYTES_IN_HEAP` words are left intact.
-fn strip_table_words_shifts(words: &mut [u32]) {
-    for w in words {
-        *w = strip_table_word_shift(*w);
-    }
-}
-
 /// A view table's list of host view slots ([`State::table_lists`]): a word
 /// per slot of the table, the slot its entry's record names
 /// ([`State::list_entry`]) for an entry its layout names and the null slot
@@ -6165,10 +6121,6 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let pipeline = self.pipeline;
         let TableScratch { words, starts, selected, twins, viewed, kinds } = scratch;
-        // Replacement HLSL reads raw-view shifts from `t253` and uses the
-        // `t252` word as the slot itself, so its lists get the packed shift
-        // bits stripped; translated stages decode them from the word.
-        let strip_shifts = t.replaced;
         let Some((heap, host, heap_key, staged_here, list_id, live_serial)) = list_ctx else {
             if self.heaps[0] == 0 {
                 once!("draw: dropped, a stage reads its tables through lists without a bound view heap");
@@ -6267,8 +6219,7 @@ impl State {
             }
             let single_table_stage = plan.tables.len() == 1;
             let table_plan_ptr = std::ptr::from_ref(table_plan) as usize;
-            if !strip_shifts
-                && let Some(built) = self.built_mut_opt(compute, at)
+            if let Some(built) = self.built_mut_opt(compute, at)
                 && built.made
                 && built.part == part
                 && built.list == list_id
@@ -6389,7 +6340,7 @@ impl State {
                     Some((k, entry_kind(*built.entries.get(entry)?)))
                 }));
             }
-            let fast_table = stood.is_some() && twins.is_empty() && viewed.is_empty() && reach as usize <= len && !strip_shifts;
+            let fast_table = stood.is_some() && twins.is_empty() && viewed.is_empty() && reach as usize <= len;
             let own_start = if stood.is_some() && !fast_table {
                 let start = words.len();
                 words.extend_from_slice(&built.words);
@@ -6441,9 +6392,6 @@ impl State {
                         *w = word;
                     }
                 }
-                if strip_shifts {
-                    strip_table_words_shifts(&mut words[start..]);
-                }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
                 if cfg!(not(feature = "diagnostics"))
                     && single_table_stage
@@ -6451,7 +6399,6 @@ impl State {
                     && !viewed.is_empty()
                     && picks.is_empty()
                     && reach as usize <= len
-                    && !strip_shifts
                 {
                     last_own_cache_key = Some((b_chunk, b_offset, table_plan_ptr));
                 }
@@ -7181,7 +7128,7 @@ impl State {
                 count(staged_kind);
                 as_constants();
                 let lasts = ready.unwrap_or(if q.texture { Lasts::Textures } else { Lasts::Buffers });
-                return Some(Entry { word: if q.texture { q.index } else { pack_table_word(q.index, host) }, owed: ready.is_none(), lasts, own: Own::None });
+                return Some(Entry { word: q.index, owed: ready.is_none(), lasts, own: Own::None });
             }
         }
         // What follows a view's slot: its memory made readable if the stage
@@ -7244,7 +7191,7 @@ impl State {
                     count(staged_kind);
                     as_constants();
                     let lasts = ready.unwrap_or(if texture { Lasts::Textures } else { Lasts::Buffers });
-                    return Some(Entry { word: if texture { index } else { pack_table_word(index, host) }, owed: ready.is_none(), lasts, own: Own::None });
+                    return Some(Entry { word: index, owed: ready.is_none(), lasts, own: Own::None });
                 }
                 Got::Direct(view) | Got::Other(view) => Some(view),
                 Got::Refused(view) => {
@@ -7343,7 +7290,7 @@ impl State {
                 let steady = after(&view, None);
                 count(single_kind);
                 as_constants();
-                Some(Entry { word: if crate::descriptor::host::is_texture_view(&view) { index } else { pack_table_word(index, host) }, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
+                Some(Entry { word: index, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
             }
             None => {
                 once!("table entry: one its layout names holds no view, it is given the null slot");
@@ -7377,7 +7324,7 @@ impl State {
         };
         let key = (heap_key, words, kind_tag);
         if let Some(&cached) = self.byte_views.get(&key) {
-            return Some(pack_table_word(cached, host));
+            return Some(cached);
         }
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
@@ -7389,7 +7336,7 @@ impl State {
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
         self.byte_views.insert(key, index);
-        Some(pack_table_word(index, host))
+        Some(index)
     }
 
     /// A list's entry for `view`, at a place the shader moves halves
@@ -7412,7 +7359,7 @@ impl State {
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);
-        Some(pack_table_word(index, host))
+        Some(index)
     }
 
     /// Diagnostics builds, at an entry of
