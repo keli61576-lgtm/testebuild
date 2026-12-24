@@ -2930,6 +2930,7 @@ fn buffer_srv_on(
         crate::nullviews::BUFFER_MADE[crate::nullviews::MADE_AS_FLOAT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let element = element_size(&desc);
+    let recovery_desc = desc;
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { &mut desc.Anonymous.Buffer };
     // The host buffer the view is made on: the copy, or for a typed view
@@ -2942,6 +2943,23 @@ fn buffer_srv_on(
         if element == 0 || offset % element != 0 {
             let grid = (element > 0).then(|| shadow.on_element(address, element)).flatten();
             let Some((grid, at, bytes)) = grid else {
+                if let Some(host) = host() {
+                    if crate::byteviews::try_srv_at(
+                        &host.device,
+                        &shadow.buffer,
+                        &recovery_desc,
+                        element,
+                        offset,
+                        shadow.host_shape().0,
+                        at,
+                    ) {
+                        static RECOVERED: std::sync::Once = std::sync::Once::new();
+                        RECOVERED.call_once(|| {
+                            tracing::info!(offset, element, "buffer view: restored using its exact byte offset")
+                        });
+                        return Some((None, 0));
+                    }
+                }
                 once!(
                     offset,
                     element,

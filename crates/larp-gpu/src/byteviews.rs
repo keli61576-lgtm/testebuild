@@ -150,3 +150,50 @@ pub(crate) fn srv(
         });
     }
 }
+
+impl ByOffset {
+    fn create_view(
+        &self,
+        buffer: &ID3D12Resource,
+        desc: &D3D12_SHADER_RESOURCE_VIEW_DESC,
+        offset: u64,
+        size: u64,
+        at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    ) -> HRESULT {
+        let view = unsafe { desc.Anonymous.Buffer };
+        let by_bytes = Desc {
+            format: desc.Format,
+            dimension: BYTE_OFFSET,
+            mapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            offset,
+            size,
+            stride: view.StructureByteStride,
+            flags: view.Flags,
+        };
+        let result = unsafe { (self.create)(self.device.as_raw(), buffer.as_raw(), &by_bytes, at) };
+        if result.is_ok() {
+            crate::shows::wrote(at, Some(buffer), "as a buffer view");
+        }
+        result
+    }
+}
+
+pub(crate) fn try_srv_at(
+    device: &ID3D12Device,
+    buffer: &ID3D12Resource,
+    desc: &D3D12_SHADER_RESOURCE_VIEW_DESC,
+    element: u64,
+    base: u64,
+    width: u64,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> bool {
+    let Some(device) = by_offset(device).filter(|_| element != 0) else {
+        return false;
+    };
+    let view = unsafe { desc.Anonymous.Buffer };
+    let Some(offset) = view.FirstElement.checked_mul(element).and_then(|start| base.checked_add(start)) else {
+        return false;
+    };
+    let count = u64::from(view.NumElements).min(width.saturating_sub(offset) / element);
+    count > 0 && device.create_view(buffer, desc, offset, count * element, at).is_ok()
+}
