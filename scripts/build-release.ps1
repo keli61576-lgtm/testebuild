@@ -22,8 +22,6 @@ Packages a checkout with uncommitted changes, including untracked files (test bu
 Builds an instrumented apex-core executable (-C profile-generate) to collect runtime PGO data.
 .PARAMETER PgoUse
 Path to a merged LLVM .profdata file used to optimize apex-core (-C profile-use). Defaults automatically to pgo\apex-core.profdata if present.
-.PARAMETER Diagnostics
-Builds apex-core with the diagnostics feature for detailed runtime diagnostics.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
 #>
@@ -35,7 +33,6 @@ param(
     [switch]$AllowDirty,
     [switch]$PgoGenerate,
     [string]$PgoUse = '',
-    [switch]$Diagnostics,
     [switch]$Help
 )
 
@@ -143,7 +140,6 @@ if (-not $TargetDir) { $TargetDir = Join-Path $repo 'target' }
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 $launcherTargetDir = Join-Path $TargetDir 'launcher'
 $targetTriple = 'x86_64-pc-windows-msvc'
-$profileName = if ($Diagnostics) { 'diag' } else { 'release' }
 $launcherDir = Join-Path $repo 'launcher'
 
 # The commit being released, and a clean checkout so the build matches it.
@@ -173,7 +169,7 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\$profileName\vodka.exe"
+$exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
 if ($SkipBuild) {
@@ -253,7 +249,6 @@ if ($SkipBuild) {
     $ltoMode = if ($usingPgo) { 'thin' } else { 'fat' }
     $codegenUnits = if ($usingPgo) { '4' } else { '1' }
     $encodedRustFlags = ($rustFlagArgs -join ([char]0x1f))
-    $featureArgs = if ($Diagnostics) { @('--features', 'diagnostics') } else { @() }
     Invoke-Build $repo @{
         DXC = $dxc
         RUSTFLAGS = $null
@@ -261,10 +256,8 @@ if ($SkipBuild) {
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = $ltoMode
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $codegenUnits
-        CARGO_PROFILE_DIAG_LTO = $ltoMode
-        CARGO_PROFILE_DIAG_CODEGEN_UNITS = $codegenUnits
         VODKA_BUILD_ID = $buildId
-    } { cargo build --profile $profileName --locked -p larp --target $targetTriple @featureArgs }
+    } { cargo build --release --locked -p larp --target $targetTriple --features diagnostics }
 
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{

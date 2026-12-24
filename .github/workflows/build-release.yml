@@ -17,14 +17,6 @@ on:
         options:
           - auto
           - generate
-      build_profile:
-        description: 'Use diagnostics to log detailed runtime decisions'
-        required: false
-        default: 'release'
-        type: choice
-        options:
-          - release
-          - diagnostics
 
 permissions:
   contents: read
@@ -75,9 +67,7 @@ jobs:
 
       - name: Build and package vodka.exe and vodka-launcher.exe
         run: |
-          if ("${{ inputs.build_profile }}" -eq "diagnostics") {
-            .\scripts\build-release.ps1 -SkipInstaller -Diagnostics
-          } elseif ("${{ inputs.pgo_mode }}" -eq "generate") {
+          if ("${{ inputs.pgo_mode }}" -eq "generate") {
             .\scripts\build-release.ps1 -SkipInstaller -PgoGenerate
           } else {
             $rawFiles = @(Get-ChildItem -Path "pgo" -Filter "*.profraw" -ErrorAction SilentlyContinue)
@@ -99,7 +89,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.build_profile == 'diagnostics' && 'apex-launcher-win64-diagnostics' || (inputs.pgo_mode == 'generate' && 'apex-launcher-win64-pgo-collect' || 'apex-launcher-win64') }}
+          name: ${{ inputs.pgo_mode == 'generate' && 'apex-launcher-win64-pgo-collect' || 'apex-launcher-win64' }}
           path: |
             dist/*.zip
             dist/SHA256SUMS.txt
