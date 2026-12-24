@@ -6118,6 +6118,8 @@ impl State {
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
+        #[cfg(feature = "diagnostics")]
+        let pipeline = self.pipeline;
         let TableScratch { words, starts, selected, twins, viewed, kinds } = scratch;
         let Some((heap, host, heap_key, staged_here, list_id, live_serial)) = list_ctx else {
             if self.heaps[0] == 0 {
@@ -6298,7 +6300,7 @@ impl State {
                                     && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
                                 {
                                     let place = (std::ptr::from_ref(t) as usize, slot, dword);
-                                    crate::constcheck::read_past(place, address, size, end, computed, || program_of(self.pipeline, t));
+                                    crate::constcheck::read_past(place, address, size, end, computed, || program_of(pipeline, t));
                                 }
                             }
                         }
