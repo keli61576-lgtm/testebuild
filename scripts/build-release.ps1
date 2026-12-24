@@ -257,7 +257,7 @@ if ($SkipBuild) {
         CARGO_PROFILE_RELEASE_LTO = $ltoMode
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $codegenUnits
         VODKA_BUILD_ID = $buildId
-    } { cargo build --release --locked -p larp --target $targetTriple }
+    } { cargo build --release --locked -p larp --target $targetTriple --features diagnostics }
 
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
